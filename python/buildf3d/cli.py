@@ -7,6 +7,8 @@ from typing import Never, cast
 
 from . import (
     Archive,
+    AssemblyInfo,
+    DesignInfo,
     DocumentInfo,
     FusionError,
     Limits,
@@ -17,6 +19,8 @@ from . import (
 )
 from .types import (
     ArchiveJSON,
+    AssemblyJSON,
+    DesignJSON,
     DocumentJSON,
     ErrorJSON,
     ExitCode,
@@ -81,6 +85,16 @@ def main(argv: list[str] | None = None) -> int:
                 action="store_true",
                 help="parse F3Z root and document dependencies",
             )
+            layer.add_argument(
+                "--design",
+                action="store_true",
+                help="decode the components, occurrences and bodies of an F3D",
+            )
+            layer.add_argument(
+                "--assembly",
+                action="store_true",
+                help="place every component occurrence of an F3D or F3Z",
+            )
         else:
             sub.add_argument(
                 "--outer-only",
@@ -99,8 +113,23 @@ def main(argv: list[str] | None = None) -> int:
     source: str | None = None
     operation = "configuration"
     lines: list[str] = []
-    result: ArchiveJSON | DocumentJSON | PackageJSON | ValidationJSON | ErrorJSON
-    view: Archive | DocumentInfo | PackageInfo | ValidationReport
+    result: (
+        ArchiveJSON
+        | DocumentJSON
+        | PackageJSON
+        | DesignJSON
+        | AssemblyJSON
+        | ValidationJSON
+        | ErrorJSON
+    )
+    view: (
+        Archive
+        | DocumentInfo
+        | PackageInfo
+        | DesignInfo
+        | AssemblyInfo
+        | ValidationReport
+    )
     try:
         args = parser.parse_args(argv)
         source, operation = args.path, args.command
@@ -124,6 +153,10 @@ def main(argv: list[str] | None = None) -> int:
             view = archive.read_package(strict=False)
         elif args.document:
             view = archive.read_document(strict=False)
+        elif args.design:
+            view = archive.read_design(strict=False)
+        elif args.assembly:
+            view = archive.read_assembly(strict=False)
         else:
             view = archive
         result, code = view.to_dict(), view.exit_code
@@ -140,6 +173,19 @@ def main(argv: list[str] | None = None) -> int:
                 lines = [
                     f"  root: {view.root_document_id}",
                     f"  {len(view.documents)} documents, {len(view.references)} references",
+                ]
+            elif isinstance(view, DesignInfo):
+                lines = [
+                    f"  root component: {view.root_component_id}",
+                    f"  {len(view.components)} components",
+                    f"  {len(view.occurrences)} occurrences",
+                    f"  {len(view.bodies)} bodies",
+                ]
+            elif isinstance(view, AssemblyInfo):
+                lines = [
+                    f"  root: {view.root_document_id}",
+                    f"  {len(view.instances)} instances",
+                    f"  {len(view.body_uses)} placed bodies",
                 ]
             else:
                 lines = [f"  document: {view.id}"]

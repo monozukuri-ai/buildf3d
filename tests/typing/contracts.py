@@ -6,11 +6,15 @@ from typing import Literal, assert_type
 import buildf3d as fusion
 from buildf3d.types import (
     ArchiveJSON,
+    AssemblyJSON,
+    BodyState,
+    DesignJSON,
     DocumentJSON,
     ErrorJSON,
     ExitCode,
     JSONValue,
     PackageJSON,
+    Placement,
     Status,
 )
 
@@ -28,6 +32,22 @@ def supported(path: Path, data: bytes) -> None:
     if doc.assets is not None:
         for asset in doc.assets:
             assert_type(asset.issues, list[fusion.Diagnostic])
+    design = archive.read_design(strict=False)
+    assert_type(design.to_dict(), DesignJSON)
+    assert_type(design.root_component_id, int | None)
+    for body in design.bodies:
+        assert_type(body.state, BodyState)
+        assert_type(body.visible, bool | None)
+        if body.blob_member is not None:
+            assert_type(archive.read_member(body.blob_member), bytes)
+    assembly = archive.read_assembly()
+    assert_type(assembly.to_dict(), AssemblyJSON)
+    for instance in assembly.instances:
+        assert_type(instance.transform, list[float])
+        assert_type(instance.placement, Placement)
+        assert_type(instance.parent, int | None)
+    for document in assembly.documents:
+        assert_type(document.design, fusion.DesignInfo)
     package = archive.read_package()
     assert_type(package.to_dict(), PackageJSON)
     for child in package.documents:
@@ -51,6 +71,9 @@ def supported(path: Path, data: bytes) -> None:
 
 
 def forbidden(doc: fusion.DocumentInfo, archive: fusion.Archive) -> None:
+    archive.read_design(False)  # type: ignore[misc]
+    archive.read_assembly().instances[0].visible = False  # type: ignore[misc]
+    _ = archive.read_design().to_dict()["shapes"]  # type: ignore[typeddict-item]
     doc.id = "changed"  # type: ignore[misc]
     fusion.read(bytearray())  # type: ignore[arg-type]
     fusion.DocumentInfo()  # type: ignore[call-arg]

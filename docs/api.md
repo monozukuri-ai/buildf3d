@@ -21,7 +21,7 @@ report = archive.verify(strict=False)
 print(info.exit_code, report.exit_code)
 ```
 
-See the runnable examples for [document and package JSON](../examples/inspect_fusion.py) and [previews for individual documents](../examples/package_members.py).
+See the runnable examples for [document and package JSON](../examples/inspect_fusion.py), [previews for individual documents](../examples/package_members.py), and [placed bodies](../examples/place_bodies.py).
 
 | Operation | Scope and return value |
 |---|---|
@@ -29,6 +29,8 @@ See the runnable examples for [document and package JSON](../examples/inspect_fu
 | `archive.members` or `archive.read_member(name)` | List the outer ZIP members or return one member as `bytes`, checking decompression limits, size, and CRC. |
 | `archive.read_document()` | F3D `DocumentInfo` with the manifest, assets, segments, and spans for unparsed regions. |
 | `archive.read_package()` | F3Z `PackageInfo` with the root, document dependencies, and checks against the redirection data. |
+| `archive.read_design()` | F3D `DesignInfo` with components, occurrences, bodies, and the records that hide or pose an occurrence path. |
+| `archive.read_assembly()` | `AssemblyInfo` for an F3D or F3Z: every component occurrence placed in the frame of the root document. |
 | `archive.documents` | `list[DocumentInfo]` for F3D or `list[PackageDocument]` for F3Z. |
 | `archive.references` or `archive.root_document_id` | Package references or the root document ID. Raises an exception for unsupported scopes. |
 | `archive.open_document(id, *, strict=None)` | The child `Archive` for a member path in the F3Z package. |
@@ -36,16 +38,76 @@ See the runnable examples for [document and package JSON](../examples/inspect_fu
 | `archive.read_span(region)` | The original bytes of an unparsed region after checking the source hash, byte range, and region hash. |
 | `archive.verify(*, strict=True, recursive=True)` | ZIP verification, including embedded archives in an F3Z. Pass `recursive=False` to verify only the outer ZIP. |
 
-`readfile()` and `read()` build the ZIP index. The reader parses document and package metadata on demand. Use `verify()` for CRC checks and `read_package()` for dependency checks. `archive.status`, `archive.issues`, and `archive.to_dict()` describe the index. Read operation-specific diagnostics through `read_document().issues`, `read_package().issues`, or `verify().issues`.
+`readfile()` and `read()` build the ZIP index. The reader parses document, package, and design data on demand. Use `verify()` for CRC checks and `read_package()` for dependency checks. `archive.status`, `archive.issues`, and `archive.to_dict()` describe the index. Read operation-specific diagnostics through `read_document().issues`, `read_package().issues`, `read_design().issues`, `read_assembly().issues`, or `verify().issues`.
 
 An F3D document uses its Fusion GUID as its ID. An F3Z `PackageDocument.id` is a member path scoped to `package_sha256`. The Fusion GUID is available as `document_guid`. A numeric graph ID is scoped to its `graph_index`. `PackageInfo.root_document_id` is `None` when the root is unresolved. Document and reference counts describe dependencies between designs.
+
+## Design model and assembly
+
+```python
+archive = buildf3d.readfile("assembly.f3z", strict=False)
+assembly = archive.read_assembly()
+bodies = {
+    (document.id, body.id): body
+    for document in assembly.documents
+    for body in document.design.bodies
+}
+for use in assembly.body_uses:
+    if use.visible:
+        body = bodies[use.document_id, use.body_id]
+        placement = assembly.instances[use.instance].transform
+        print(body.name, body.blob_member, body.blob_key, placement[3], placement[7], placement[11])
+```
+
+`read_design()` decodes the Design segment of one F3D. It raises `UnsupportedFeatureError` for an F3Z. Open a child document with `open_document()`, or call `read_assembly()` on the package. IDs are record IDs of that document. They are unique within one document and repeat across the documents of an F3Z.
+
+Lengths are centimeters. A transform is a list of 16 numbers, a row-major 4×4 matrix applied to column vectors. The translation is at indices 3, 7, and 11. A child placement composes as `parent × child`.
+
+| `DesignInfo` attribute | Content |
+|---|---|
+| `components` | `ComponentInfo` with the name, the child `occurrence_ids`, the `container_ids` the component owns, and `body_ids`, the bodies of the current model. |
+| `occurrences` | `OccurrenceInfo` with the placed `component_id`, the stored `transform` relative to the parent component, and `parent_component_id`. `is_listed` is false for a record that its parent no longer lists. Such an occurrence is not part of the model. |
+| `body_containers` | `BodyContainerInfo` with the bodies a container holds, the ASM blob it names, and its `layer`. |
+| `bodies` | `BodyInfo` with the name, `state`, stored `visible` flag, and the blob reference `blob_member` and `blob_key`. |
+| `hidden_paths` | Occurrence paths from the document root that are hidden, each a list of occurrence IDs. A hidden path also hides everything under it. |
+| `poses` | `PathPoseInfo` with a `transform` relative to the document root for one occurrence `path`. `source` is `path_pose` or `operation_table`. |
+| `root_component_id`, `root_occurrence_id` | The root of the model, or `None` when the reader cannot establish it. |
+
+A linked occurrence has `is_linked` set. Its component belongs to another document. `link_role` equals `ReferenceInfo.neutron_role` of the package reference to that document, and `linked_asset_id` is the Design asset GUID of that document when the record stores it.
+
+A component record references its body containers in two groups. `layer` is `base` or `derived` by group, or `unresolved` when the record does not separate them. The bodies of `base` containers form the current model.
+
+| Body `state` | Meaning |
+|---|---|
+| `current` | Listed by a `base` container. Part of the current model. |
+| `derived` | Listed by a `derived` container. |
+| `unresolved` | Listed by a container whose layer is unresolved. |
+| `removed` | Keyed by a body map, and no longer listed by its container. |
+| `unlisted` | Named by no container and no body map. |
+
+`visible` is the flag stored with the body, or `None` for a body without one. Treat `None` as visible. `blob_member` is the archive member of the ASM blob, an SMBH file for a `history` container and an SMB file for a `snapshot` container. Read it with `read_member()`. `blob_key` selects the body inside the blob. In the checked files it is the entity number of the ASM body, or the position of the body when the blob does not number its entities. buildf3d does not decode the blob.
+
+`read_assembly()` walks the occurrence lists from the root component. `instances` lists each placed component with its parent first. `body_uses` lists the current bodies of every instance. For an F3Z, a linked occurrence continues in the root component of the linked document, and `document_id` names the document that defines each component and body. Read a blob of an F3Z document through `open_document(document_id)`.
+
+The `placement` of an instance names the rule that gave its `transform`. The first match applies.
+
+| `placement` | Rule |
+|---|---|
+| `path_pose` | A path pose record for the occurrence path. |
+| `operation_table` | The row that the cursor of an operation table selects for the occurrence path. |
+| `occurrence` | The parent transform times the stored occurrence transform. |
+| `root` | The root component, at the identity. |
+
+A path record is relative to the root of the document that stores it, and its path can continue into linked documents. The reader checks each document on the way from the root, outermost first. `visible` is false for an instance under a hidden path. For a body use it is also false when the body is flagged hidden. Hidden instances and bodies stay in the lists.
+
+A record that matches no checked layout is left out. The result is then `partial`, an issue with code `design.record_form` names the record kind and the first such record, and `unknown_regions` holds spans for the first records of each kind. A type version that was not checked against saved files is decoded and reported as `design.type_version`. A design without a root component is `unsupported`. An assembly holds at most 500,000 instances, 2,000,000 body uses, and 256 nested levels. Larger inputs raise `ResourceLimitError`.
 
 ## Strict mode and status
 
 | Setting | Behavior |
 |---|---|
 | `readfile/read(strict=True)` | Raises for unsupported entries encountered during ZIP indexing. Metadata is parsed on demand. |
-| `read_document/read_package/open_document/get_preview(strict=None)` | Inherits the setting from the archive. An explicit Boolean applies to that operation. |
+| `read_document/read_package/read_design/read_assembly/open_document/get_preview(strict=None)` | Inherits the setting from the archive. An explicit Boolean applies to that operation. |
 | `documents/references/root_document_id` | Uses the archive's strict setting. |
 | `verify(strict=True)` | Uses its own strict setting. Verification failures raise an exception with the available report. |
 
@@ -78,13 +140,13 @@ Exceptions from parsing, member reads, and verification expose the attributes be
 
 `member` identifies an archive member or the expected name of a missing member. `context` describes a logical location in JSON or a graph. Treat it as diagnostic text. For example, a diagnostic from an embedded redirection stream can have `source="parent!child.f3d"` and `member="RedirectionsStream.dat"`. Use the source SHA-256 and package member ID for persistent identification. The `source` string is a display name.
 
-Offsets are zero-based. An `offset_basis` of `"archive"` identifies a ZIP header or the start of a compressed payload. A basis of `"member"` identifies a cursor or candidate location in the decompressed manifest. Both fields are `None` when a precise position is unavailable. The offset identifies where the reader detected the issue.
+Offsets are zero-based. An `offset_basis` of `"archive"` identifies a ZIP header or the start of a compressed payload. A basis of `"member"` identifies a cursor or candidate location in the decompressed manifest, or the start of a record in a decompressed Design stream. Both fields are `None` when a precise position is unavailable. The offset identifies where the reader detected the issue.
 
 ## JSON and typing
 
 `to_dict()` returns a detached copy. `to_json()` returns a JSON string with the same schema. You can edit the returned dictionaries and lists independently of the reader.
 
-`buildf3d.types` exports literals such as `Status` and `ExitCode`, and typed dictionaries including `ArchiveJSON`, `DocumentJSON`, `PackageJSON`, `ValidationJSON`, and `ErrorJSON`. The current `schema_version` is 1. Unparsed sidecar values use the recursive `JSONValue` type. Unknown reference kinds are retained as `str | None` alongside the original JSON.
+`buildf3d.types` exports literals such as `Status` and `ExitCode`, and typed dictionaries including `ArchiveJSON`, `DocumentJSON`, `PackageJSON`, `DesignJSON`, `AssemblyJSON`, `ValidationJSON`, and `ErrorJSON`. `AssemblyJSON` embeds the `DesignJSON` of each document. The current `schema_version` is 1. Unparsed sidecar values use the recursive `JSONValue` type. Unknown reference kinds are retained as `str | None` alongside the original JSON.
 
 ## CLI
 
@@ -92,10 +154,12 @@ Offsets are zero-based. An `offset_basis` of `"archive"` identifies a ZIP header
 buildf3d inspect model.f3d --json
 buildf3d inspect model.f3d --document --json
 buildf3d inspect assembly.f3z --package --json
+buildf3d inspect model.f3d --design --json
+buildf3d inspect assembly.f3z --assembly --json
 buildf3d verify assembly.f3z --json
 buildf3d verify assembly.f3z --outer-only --json
 ```
 
 The CLI includes partial results when available and uses the exit codes in the status table. With `--json`, it writes one JSON result to stdout, including for argument errors. `--help` and `--version` print text and return exit code 0.
 
-`--document` and `--package` are mutually exclusive. Argument errors return `invalid` and exit code 1.
+`--document`, `--package`, `--design`, and `--assembly` are mutually exclusive. Argument errors return `invalid` and exit code 1.

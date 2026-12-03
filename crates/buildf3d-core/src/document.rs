@@ -71,6 +71,16 @@ impl DocumentInfo {
     }
 }
 
+/// Fusion asset manifest revisions whose layout was checked against saved
+/// documents. A revision outside this list keeps its payload as an opaque span.
+const ASSET_REVISIONS: [u32; 8] = [12, 13, 14, 15, 16, 18, 19, 20];
+/// Revisions 12 to 14 store the reference run directly after the subtype.
+/// Revision 15 and later store a property map before it.
+const FIRST_PROPERTY_REVISION: u32 = 15;
+/// A 3D PCB document lists no Fusion asset with an empty subtype. Its single
+/// asset with this subtype holds the Design segment (cadmpeg format notes §1.3).
+const PCB_SUBTYPE: &str = "PCBAssetSubType";
+
 fn issue(code: &'static str, message: impl Into<String>, member: &str) -> Error {
     Error::new(ErrorKind::Format, code, "document", message).member(member)
 }
@@ -153,6 +163,7 @@ pub(crate) fn inspect_budgeted(archive: &Archive, total: &mut u64) -> Result<Doc
         result.status = Status::Partial;
     }
     let mut assets = Vec::new();
+    let mut pcb_candidates: Vec<(usize, Vec<u8>)> = Vec::new();
     for base in tail
         .primary_asset_bases
         .iter()
@@ -189,7 +200,7 @@ pub(crate) fn inspect_budgeted(archive: &Archive, total: &mut u64) -> Result<Doc
             ));
         }
         let bytes = archive.read_metadata_member(&member, total)?;
-        let mut asset = parse_asset(&bytes, base, folder, archive)?;
+        let mut asset = parse_asset(&bytes, base, folder, archive, false)?;
         for d in &mut asset.issues {
             d.source = Some(archive.source_name().into());
         }
@@ -204,7 +215,23 @@ pub(crate) fn inspect_budgeted(archive: &Archive, total: &mut u64) -> Result<Doc
             ));
         }
         result.issues.extend(asset.issues.iter().cloned());
+        if asset.subtype.as_deref() == Some(PCB_SUBTYPE) {
+            pcb_candidates.push((assets.len(), bytes));
+        }
         assets.push(asset);
+    }
+    // The root Design is the Fusion asset with an empty subtype. Only when no
+    // listed asset has one does a single PCB-subtype asset take that place.
+    if !assets.iter().any(|a| a.role == "design")
+        && let [(index, bytes)] = pcb_candidates.as_slice()
+    {
+        let (base, folder) = (assets[*index].base.clone(), assets[*index].folder.clone());
+        let mut asset = parse_asset(bytes, &base, &folder, archive, true)?;
+        for d in &mut asset.issues {
+            d.source = Some(archive.source_name().into());
+        }
+        result.issues.extend(asset.issues.iter().cloned());
+        assets[*index] = asset;
     }
     let active: Vec<usize> = assets
         .iter()
@@ -280,6 +307,7 @@ fn parse_asset(
     base: &str,
     folder: &str,
     archive: &Archive,
+    pcb_root: bool,
 ) -> Result<AssetInfo, Error> {
     let member = format!("{folder}/Manifest.dat");
     let mut work = 0;
@@ -334,7 +362,7 @@ fn parse_asset(
     }
     let revision = r.u32()?;
     asset.revision = Some(revision);
-    if ![14, 19, 20].contains(&revision) {
+    if !ASSET_REVISIONS.contains(&revision) {
         asset.role = "unresolved";
         asset.segment_status = "unsupported";
         asset.issues.push(
@@ -403,7 +431,7 @@ fn parse_asset(
     }
     let subtype = r.string(false)?;
     asset.subtype = Some(subtype.clone());
-    if !subtype.is_empty() {
+    if !subtype.is_empty() && !(pcb_root && subtype == PCB_SUBTYPE) {
         asset.role = "derived_fusion";
         asset.unknown_regions.push(manifest::span(
             data,
@@ -416,23 +444,31 @@ fn parse_asset(
         return Ok(asset);
     }
     asset.role = "design";
-    let count = r.count()?;
     let mut properties = BTreeMap::new();
-    for _ in 0..count {
-        let key = r.string(false)?;
-        if key.is_empty() || properties.insert(key, r.string(true)?).is_some() {
-            return Err(r.error(
-                ErrorKind::Format,
-                "asset.duplicate_property",
-                "empty or duplicate asset property",
-            ));
+    if revision >= FIRST_PROPERTY_REVISION {
+        let count = r.count()?;
+        for _ in 0..count {
+            let key = r.string(false)?;
+            if key.is_empty() || properties.insert(key, r.string(true)?).is_some() {
+                return Err(r.error(
+                    ErrorKind::Format,
+                    "asset.duplicate_property",
+                    "empty or duplicate asset property",
+                ));
+            }
         }
     }
     let refs_at = r.pos;
     asset.properties = Some(properties);
     let first = r.u32()?;
+    let after_first = r.pos;
     let compact = first == 0;
-    let (mut segments, table_at, table_end) = if compact {
+    let typed = typed_tail(data, refs_at, &member, &mut work, revision)?;
+    let (mut segments, table_at, table_end) = if let Some(tail) = typed {
+        asset.change_counter = Some(tail.change_counter);
+        (tail.segments, tail.table_at, data.len())
+    } else if compact {
+        let mut r = Reader::new(data, after_first, &member, &mut work);
         asset.change_counter = Some(r.u32()?);
         let table_at = r.pos;
         let (rows, end) = segment_table(data, table_at, &member, &mut work)?;
@@ -574,6 +610,57 @@ fn parse_asset(
     Ok(asset)
 }
 
+struct TypedTail {
+    change_counter: u32,
+    segments: Vec<SegmentInfo>,
+    table_at: usize,
+}
+
+/// Counted reference run, change counter and segment registry, accepted only
+/// when it consumes the manifest to EOF. Revisions 12 to 14 store each
+/// reference as a locator string, two GUIDs and two words. Later revisions
+/// store three GUIDs, two words and one more GUID. The reference fields stay
+/// uninterpreted: the caller keeps their bytes as one opaque span.
+fn typed_tail(
+    data: &[u8],
+    at: usize,
+    member: &str,
+    work: &mut usize,
+    revision: u32,
+) -> Result<Option<TypedTail>, Error> {
+    let attempt = |work: &mut usize| -> Result<Option<TypedTail>, Error> {
+        let (change_counter, table_at) = {
+            let mut r = Reader::new(data, at, member, work);
+            for _ in 0..r.count()? {
+                if revision >= FIRST_PROPERTY_REVISION {
+                    for _ in 0..3 {
+                        r.guid()?;
+                    }
+                    r.take(8)?;
+                    r.guid()?;
+                } else {
+                    r.string(true)?;
+                    r.guid()?;
+                    r.guid()?;
+                    r.take(8)?;
+                }
+            }
+            (r.u32()?, r.pos)
+        };
+        let (segments, end) = segment_table(data, table_at, member, work)?;
+        Ok((end == data.len()).then_some(TypedTail {
+            change_counter,
+            segments,
+            table_at,
+        }))
+    };
+    match attempt(work) {
+        Err(error) if error.diagnostic.code == "limit.manifest_work" => Err(error),
+        Err(_) => Ok(None),
+        Ok(tail) => Ok(tail),
+    }
+}
+
 fn segment_table(
     data: &[u8],
     at: usize,
@@ -602,7 +689,7 @@ fn segment_table(
         }
         let role = match segment_type.as_str() {
             "Design" | "FusionDesignSegmentType" => "design",
-            "FusionACTSegmentType" => "act",
+            "ACT" | "FusionACTSegmentType" => "act",
             "FusionBrowserSegmentType" => "browser",
             _ => "other",
         };

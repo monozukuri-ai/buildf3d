@@ -10,6 +10,7 @@ use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString};
 use serde_json::Value;
 
 use super::PyLimits;
+use super::design::{PyAssemblyInfo, PyDesignInfo};
 use super::document::{PyDocumentInfo, PyRawSpan};
 use super::package::{PyPackageInfo, PyReferenceInfo};
 
@@ -124,6 +125,24 @@ impl PyArchive {
             .detach(move || inner.read_document(strict))
             .map_err(|e| convert_error(py, e))?;
         Ok(PyDocumentInfo { inner })
+    }
+    #[pyo3(signature=(*,strict=None))]
+    fn read_design(&self, py: Python<'_>, strict: Option<bool>) -> PyResult<PyDesignInfo> {
+        let inner = self.inner.clone();
+        let strict = strict.unwrap_or(self.strict);
+        let inner = py
+            .detach(move || inner.read_design(strict))
+            .map_err(|e| convert_error(py, e))?;
+        Ok(PyDesignInfo { inner })
+    }
+    #[pyo3(signature=(*,strict=None))]
+    fn read_assembly(&self, py: Python<'_>, strict: Option<bool>) -> PyResult<PyAssemblyInfo> {
+        let inner = self.inner.clone();
+        let strict = strict.unwrap_or(self.strict);
+        let inner = py
+            .detach(move || inner.read_assembly(strict))
+            .map_err(|e| convert_error(py, e))?;
+        Ok(PyAssemblyInfo { inner })
     }
     #[getter]
     fn documents(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {

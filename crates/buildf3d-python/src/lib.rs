@@ -2,6 +2,7 @@ use buildf3d_core::Limits;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
+mod design;
 mod document;
 mod package;
 mod reader;
@@ -84,6 +85,12 @@ mod _native {
     use super::package::{
         PyGraphInfo, PyGraphNode, PyJsonSidecar, PyLayerComparison, PyPackageDocument,
         PyPackageInfo, PyRedirectionInfo, PyReferenceInfo,
+    };
+
+    #[pymodule_export]
+    use super::design::{
+        PyAssemblyDocument, PyAssemblyInfo, PyBodyContainerInfo, PyBodyInfo, PyBodyUseInfo,
+        PyComponentInfo, PyDesignInfo, PyInstanceInfo, PyOccurrenceInfo, PyPathPoseInfo,
     };
 
     #[pymodule_export]

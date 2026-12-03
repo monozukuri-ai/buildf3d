@@ -8,7 +8,10 @@ use serde::Serialize;
 use crate::package::PackageCache;
 use crate::source::allocation_error;
 use crate::zip_index::{self, Entry};
-use crate::{Diagnostic, DocumentInfo, Error, ErrorKind, InputSnapshot, Limits, Status};
+use crate::{
+    AssemblyInfo, DesignInfo, Diagnostic, DocumentInfo, Error, ErrorKind, InputSnapshot, Limits,
+    Status,
+};
 
 #[derive(Clone, Copy, Debug)]
 pub struct ReadOptions {
@@ -88,6 +91,8 @@ pub struct Archive {
     issues: Vec<Diagnostic>,
     pub(crate) document_cache: OnceLock<Result<Arc<DocumentInfo>, Error>>,
     pub(crate) package_cache: OnceLock<Result<PackageCache, Error>>,
+    pub(crate) design_cache: OnceLock<Result<Arc<DesignInfo>, Error>>,
+    pub(crate) assembly_cache: OnceLock<Result<Arc<AssemblyInfo>, Error>>,
 }
 
 impl Archive {
@@ -184,6 +189,8 @@ impl Archive {
             issues,
             document_cache: OnceLock::new(),
             package_cache: OnceLock::new(),
+            design_cache: OnceLock::new(),
+            assembly_cache: OnceLock::new(),
         })
     }
 

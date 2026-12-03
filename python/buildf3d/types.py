@@ -16,6 +16,14 @@ ValidationScope: TypeAlias = Literal["outer_archive_members", "package_archive_m
 AssetRole: TypeAlias = Literal["design", "derived_fusion", "other", "unresolved"]
 SegmentRole: TypeAlias = Literal["design", "act", "browser", "other"]
 SegmentStatus: TypeAlias = Literal["complete", "unsupported", "not_requested"]
+StreamForm: TypeAlias = Literal["legacy", "cookie-1234"]
+ContainerLayer: TypeAlias = Literal["base", "derived", "unresolved"]
+BodyMapKind: TypeAlias = Literal["history", "snapshot"]
+BodyState: TypeAlias = Literal[
+    "current", "derived", "unresolved", "removed", "unlisted"
+]
+PoseSource: TypeAlias = Literal["path_pose", "operation_table"]
+Placement: TypeAlias = Literal["root", "occurrence", "path_pose", "operation_table"]
 JSONValue: TypeAlias = (
     None | bool | int | float | str | list["JSONValue"] | dict[str, "JSONValue"]
 )
@@ -254,4 +262,118 @@ class PackageJSON(TypedDict):
     verification: Literal["metadata_members_only"]
     occurrences: Literal["not_requested"]
     geometry: Literal["not_requested"]
+    issues: list[DiagnosticJSON]
+
+
+class ComponentJSON(TypedDict):
+    id: int
+    name: str | None
+    is_root: bool
+    occurrence_ids: list[int]
+    container_ids: list[int]
+    body_ids: list[int]
+
+
+class OccurrenceJSON(TypedDict):
+    id: int
+    name: str
+    is_root: bool
+    parent_component_id: int | None
+    is_listed: bool
+    component_id: int
+    is_linked: bool
+    link_role: str | None
+    linked_asset_id: str | None
+    transform: list[float]
+    transform_stored: bool
+
+
+class BodyContainerJSON(TypedDict):
+    id: int
+    component_id: int
+    layer: ContainerLayer
+    map_kind: BodyMapKind
+    blob: str | None
+    blob_member: str | None
+    body_ids: list[int]
+
+
+class BodyJSON(TypedDict):
+    id: int
+    name: str | None
+    component_id: int | None
+    container_id: int | None
+    state: BodyState
+    visible: bool | None
+    blob_member: str | None
+    blob_key: int | None
+
+
+class PathPoseJSON(TypedDict):
+    record_id: int
+    source: PoseSource
+    path: list[int]
+    transform: list[float]
+
+
+class DesignJSON(TypedDict):
+    schema_version: Literal[1]
+    scope: Literal["f3d_design_model"]
+    source_sha256: str
+    document_id: str | None
+    design_asset_id: str | None
+    status: Status
+    length_unit: Literal["cm"]
+    stream_form: StreamForm | None
+    meta_member: str | None
+    bulk_member: str | None
+    records_total: int
+    root_component_id: int | None
+    root_occurrence_id: int | None
+    components: list[ComponentJSON]
+    occurrences: list[OccurrenceJSON]
+    body_containers: list[BodyContainerJSON]
+    bodies: list[BodyJSON]
+    hidden_paths: list[list[int]]
+    poses: list[PathPoseJSON]
+    geometry: Literal["blob_references"]
+    unknown_regions: list[RawSpanJSON]
+    issues: list[DiagnosticJSON]
+
+
+class AssemblyDocumentJSON(TypedDict):
+    id: str
+    design: DesignJSON
+
+
+class InstanceJSON(TypedDict):
+    parent: int | None
+    document_id: str
+    component_id: int
+    component_name: str | None
+    occurrence_document_id: str | None
+    occurrence_id: int | None
+    name: str
+    transform: list[float]
+    placement: Placement
+    visible: bool
+
+
+class BodyUseJSON(TypedDict):
+    instance: int
+    document_id: str
+    body_id: int
+    visible: bool
+
+
+class AssemblyJSON(TypedDict):
+    schema_version: Literal[1]
+    scope: Literal["design_assembly"]
+    source_sha256: str
+    status: Status
+    length_unit: Literal["cm"]
+    root_document_id: str | None
+    documents: list[AssemblyDocumentJSON]
+    instances: list[InstanceJSON]
+    body_uses: list[BodyUseJSON]
     issues: list[DiagnosticJSON]

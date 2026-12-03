@@ -11,10 +11,12 @@ import pytest
 from .manifest_fixtures import (
     DESIGN,
     DOC,
+    LINKED,
     OTHER,
     PNG,
     asset,
     document,
+    linked_asset,
     manifest,
     text,
     u32,
@@ -180,6 +182,114 @@ def test_reference_preamble_is_opaque_but_unique_registry_is_framed():
     assert archive.read_span(region) == u32(1) + u32(7)
 
 
+@pytest.mark.parametrize("revision", [12, 13, 14, 15, 16, 18, 19, 20])
+def test_observed_asset_revisions_resolve_the_design(revision):
+    archive = fusion.read(document(revision=revision, properties=revision >= 15))
+    info = archive.read_document()
+    assert info.status == "complete"
+    design = info.assets[0]
+    assert design.revision == revision and design.role == "design"
+    assert design.change_counter == 7
+    assert design.properties == (
+        {"physicalChangeGuid": OTHER} if revision >= 15 else {}
+    )
+    assert design.segments[0].role == "design"
+    assert archive.get_preview() == PNG
+
+
+@pytest.mark.parametrize("revision", [11, 17, 21])
+def test_unobserved_asset_revisions_stay_unresolved(revision):
+    archive = fusion.read(document(revision=revision), strict=False)
+    info = archive.read_document()
+    assert info.status == "partial" and info.design_asset_id is None
+    assert info.assets[0].role == "unresolved"
+    assert [issue.code for issue in info.issues] == [
+        "asset.revision",
+        "document.design_unresolved",
+    ]
+
+
+@pytest.mark.parametrize(
+    "revision,locator,count",
+    [
+        (14, LINKED, 1),
+        (14, f"{LINKED}_urn:example:fs.file:vf.key?version=2", 1),
+        (14, "", 2),
+        (20, None, 1),
+        (20, None, 5),
+    ],
+)
+def test_counted_asset_references_are_framed_and_kept_opaque(revision, locator, count):
+    record = linked_asset(revision, locator=locator)
+    archive = fusion.read(
+        document(
+            revision=revision,
+            properties=revision >= 15,
+            references=count,
+            linked=record * count,
+        )
+    )
+    info = archive.read_document()
+    assert info.status == "complete"
+    design = info.assets[0]
+    assert design.role == "design" and design.segment_status == "complete"
+    assert design.change_counter == 7
+    assert design.segments[0].role == "design"
+    region = design.unknown_regions[0]
+    assert region.purpose == "asset_reference_preamble"
+    assert archive.read_span(region) == u32(count) + record * count + u32(7)
+
+
+def test_reference_run_of_another_revision_is_not_forced_into_the_grammar():
+    archive = fusion.read(
+        document(revision=14, properties=False, references=1, linked=linked_asset(20))
+    )
+    design = archive.read_document().assets[0]
+    assert design.segment_status == "complete"
+    assert design.change_counter is None
+    assert archive.read_span(design.unknown_regions[0]).startswith(u32(1))
+
+
+def test_pcb_subtype_is_the_design_only_without_an_empty_subtype():
+    def read_assets(*payloads):
+        bases = tuple(f"Asset{i}" for i in range(len(payloads)))
+        entries = [("Manifest.dat", manifest(bases=bases))]
+        entries += [
+            (f"{base}/Manifest.dat", payload(base))
+            for base, payload in zip(bases, payloads, strict=True)
+        ]
+        entries.append(("Asset0/Previews/small.png", PNG))
+        return fusion.read(make_zip(entries)[0], strict=False)
+
+    def pcb(guid):
+        return lambda base: asset(base, guid=guid, subtype="PCBAssetSubType")
+
+    only = read_assets(pcb(DESIGN))
+    info = only.read_document()
+    assert info.status == "complete"
+    assert info.design_asset_id == DESIGN and info.design_asset_folder == "Asset0"
+    assert info.assets[0].role == "design"
+    assert info.assets[0].subtype == "PCBAssetSubType"
+    assert info.assets[0].segments[0].role == "design"
+    assert only.get_preview() == PNG
+
+    beside_design = read_assets(pcb(OTHER), lambda base: asset(base, guid=DESIGN))
+    info = beside_design.read_document()
+    assert info.design_asset_folder == "Asset1"
+    assert info.assets[0].role == "derived_fusion"
+    assert info.assets[0].segments is None
+
+    two = read_assets(pcb(DESIGN), pcb(OTHER))
+    info = two.read_document()
+    assert info.status == "partial" and info.design_asset_id is None
+    assert [a.role for a in info.assets] == ["derived_fusion", "derived_fusion"]
+
+    other_subtype = read_assets(
+        lambda base: asset(base, guid=DESIGN, subtype="OtherAssetSubType")
+    )
+    assert other_subtype.read_document().design_asset_id is None
+
+
 def test_legacy_design_type_and_unknown_subtype_mode():
     def read_asset(payload):
         return fusion.read(
@@ -194,6 +304,9 @@ def test_legacy_design_type_and_unknown_subtype_mode():
 
     legacy = read_asset(asset(segment_type="Design"))
     assert legacy.read_document().assets[0].segments[0].role == "design"
+    for token in ["ACT", "FusionACTSegmentType"]:
+        act = read_asset(asset(segment_type=token))
+        assert act.read_document().assets[0].segments[0].role == "act"
     unknown = read_asset(asset(subtype_mode=2))
     info = unknown.read_document()
     assert info.status == "partial" and info.design_asset_id is None

@@ -78,19 +78,20 @@ def encoded(value):
     )
 
 
-def package(data=None, *, overrides=None, extra=None, method=0):
+def package(data=None, *, overrides=None, extra=None, method=0, documents=None):
     manifest, description, tables = values() if data is None else data
     overrides = overrides or {}
+    documents = documents or {}
     entries = [
         ("Manifest.json", encoded(manifest)),
         ("DesignDescription.json", encoded(description)),
     ]
     for name, table in tables.items():
-        child = document(
-            extra=[("RedirectionsStream.dat", encoded(table))]
-            if table is not None
-            else []
+        options = dict(documents.get(name, {}))
+        sidecar = (
+            [("RedirectionsStream.dat", encoded(table))] if table is not None else []
         )
+        child = document(extra=sidecar + list(options.pop("extra", [])), **options)
         entries.append((name, overrides.get(name, child)))
     entries.extend(extra or [])
     return make_zip(entries, method=method)[0]

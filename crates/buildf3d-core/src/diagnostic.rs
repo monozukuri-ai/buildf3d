@@ -101,7 +101,10 @@ impl Error {
     pub(crate) fn offset(mut self, offset: usize) -> Self {
         self.diagnostic.offset = Some(offset as u64);
         self.diagnostic.offset_basis = Some(
-            if matches!(self.diagnostic.stage, "manifest" | "asset_manifest") {
+            if matches!(
+                self.diagnostic.stage,
+                "manifest" | "asset_manifest" | "design"
+            ) {
                 "member"
             } else {
                 "archive"
@@ -215,6 +218,7 @@ mod tests {
             ("verification", "archive"),
             ("manifest", "member"),
             ("asset_manifest", "member"),
+            ("design", "member"),
         ] {
             let e = Error::new(ErrorKind::Format, "test.offset", stage, "test").offset(12);
             assert_eq!(e.diagnostic.offset, Some(12));

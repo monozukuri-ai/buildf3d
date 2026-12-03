@@ -42,7 +42,7 @@ impl PyRawSpan {
     }
 }
 
-fn spans(values: &[RawSpan]) -> Vec<PyRawSpan> {
+pub(crate) fn spans(values: &[RawSpan]) -> Vec<PyRawSpan> {
     values
         .iter()
         .map(|s| PyRawSpan { inner: s.clone() })

@@ -5,6 +5,7 @@ buildf3d is a Python package for reading Autodesk Fusion F3D and F3Z files local
 - List and read ZIP members, and verify their uncompressed sizes and CRCs. Supports Stored, Deflate, and Zstandard compression.
 - Read F3D manifests, assets, segments, and preview images.
 - List documents in an F3Z package, identify the root document, and inspect and validate XREF and DERIVED references.
+- Read the components, occurrences, and bodies of a design, and place every occurrence of an F3D or F3Z, including linked documents.
 
 ## Installation
 
@@ -26,6 +27,7 @@ print(report.status, report.members_verified)
 ```bash
 buildf3d inspect model.f3d --document --json
 buildf3d inspect assembly.f3z --package --json
+buildf3d inspect assembly.f3z --assembly --json
 buildf3d verify assembly.f3z --json
 ```
 
@@ -33,7 +35,7 @@ F3Z verification includes the embedded F3D archives. To verify only the outer ZI
 
 ## Scope
 
-buildf3d provides read-only access to archive structure and document metadata. F3Z document references describe dependencies between designs. Geometry, B-rep, component placements, design history, and STEP or GLB conversion are outside the current scope.
+buildf3d provides read-only access to archive structure, document metadata, and the component tree of a design. F3Z document references describe dependencies between designs. Bodies name the ASM blob and key that hold their geometry. Decoding that B-rep, design history, and STEP or GLB conversion are outside the current scope.
 
 Opening an archive reads its ZIP index. Call `verify()` to check every member's CRC and size.
 

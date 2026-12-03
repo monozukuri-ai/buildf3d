@@ -7,6 +7,7 @@ from .zip_fixtures import make_zip
 DOC = "11111111-2222-4333-8444-555555555555"
 DESIGN = "11111111-2222-4333-8444-555555555556"
 OTHER = "11111111-2222-4333-8444-555555555557"
+LINKED = "11111111-2222-4333-8444-555555555558"
 PNG = b"\x89PNG\r\n\x1a\nfixture"
 
 
@@ -54,6 +55,22 @@ def manifest(
     )
 
 
+def linked_asset(revision, *, locator=LINKED):
+    """One reference record in the layout of the given asset revision."""
+    if revision >= 15:
+        return b"".join(
+            [
+                text(LINKED, True),
+                text(DOC, True),
+                text(OTHER, True),
+                u32(1),
+                u32(2),
+                text(LINKED, True),
+            ]
+        )
+    return text(locator, True) + text(DOC, True) + text(OTHER, True) + u32(1) + u32(2)
+
+
 def asset(
     base="Root",
     *,
@@ -66,10 +83,16 @@ def asset(
     references=0,
     segment_type="FusionDesignSegmentType",
     subtype_mode=0,
+    properties=True,
+    linked=b"",
+    more_segments=(),
 ):
     header = text(base, True) + text(guid, True) + text(OTHER, True) + text(asset_type)
     if asset_type != "FusionAssetType":
         return header + u32(20) + b"opaque non-design payload"
+    property_map = (
+        u32(1) + text("physicalChangeGuid") + text(OTHER, True) if properties else b""
+    )
     return b"".join(
         [
             header,
@@ -80,15 +103,18 @@ def asset(
             text("Neutron3DAssetType"),
             bytes([subtype_mode]),
             text(subtype),
-            u32(1),
-            text("physicalChangeGuid"),
-            text(OTHER, True),
+            property_map,
             u32(references),
+            linked,
             u32(7),
-            u32(1),
+            u32(1 + len(more_segments)),
             u32(0),
             text(prefix),
             text(segment_type),
+            *(
+                u32(slot) + text(name) + text(kind)
+                for slot, name, kind in more_segments
+            ),
             suffix,
         ]
     )
@@ -105,6 +131,10 @@ def document(
     references=0,
     active_other=False,
     extra=None,
+    meta=b"meta",
+    bulk=b"bulk",
+    design_guid=DESIGN,
+    **asset_options,
 ):
     bases = ("Other", "Root") if active_other else ("Root",)
     entries = [
@@ -112,7 +142,7 @@ def document(
             "Manifest.dat",
             manifest(
                 bases=bases,
-                active=OTHER if active_other else DESIGN,
+                active=OTHER if active_other else design_guid,
                 ending=ending,
                 version=version,
             ),
@@ -121,13 +151,15 @@ def document(
             "Root[Active]/Manifest.dat",
             asset(
                 revision=revision,
+                guid=design_guid,
                 prefix=prefix,
                 suffix=asset_suffix,
                 references=references,
+                **asset_options,
             ),
         ),
-        (f"Root[Active]/{prefix}1/MetaStream.dat", b"meta"),
-        (f"Root[Active]/{prefix}1/BulkStream.dat", b"bulk"),
+        (f"Root[Active]/{prefix}1/MetaStream.dat", meta),
+        (f"Root[Active]/{prefix}1/BulkStream.dat", bulk),
     ]
     if active_other:
         entries.append(
