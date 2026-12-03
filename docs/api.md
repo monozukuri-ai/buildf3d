@@ -1,6 +1,6 @@
 # Python API and JSON reference
 
-buildf3d v0.1 provides a read-only API for F3D and F3Z files on standard CPython 3.11 and later. Use `buildf3d.readfile(path)` or `buildf3d.read(data)` to open an archive. Construct `Limits` directly to configure resource limits. The reader creates the result objects as immutable views.
+buildf3d v0.2 provides a read-only API for F3D and F3Z files on standard CPython 3.11 and later. Use `buildf3d.readfile(path)` or `buildf3d.read(data)` to open an archive. Construct `Limits` directly to configure resource limits. The reader creates the result objects as immutable views.
 
 ## Inputs and operations
 

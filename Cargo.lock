@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "buildf3d-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -32,7 +32,7 @@ dependencies = [
 
 [[package]]
 name = "buildf3d-python"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "buildf3d-core",
  "pyo3",
