@@ -26,6 +26,7 @@ STEM = f"buildf3d-{VERSION}"
 LICENSE_FILES = PROJECT["license-files"]
 PLATFORMS = {
     "linux-x86_64": "manylinux_2_28_x86_64",
+    "linux-aarch64": "manylinux_2_28_aarch64",
     "windows-x86_64": "win_amd64",
     "macos-arm64": "macosx_11_0_arm64",
     "macos-x86_64": "macosx_11_0_x86_64",
@@ -152,8 +153,14 @@ def check_sdist(path, extract=None):
     print(f"{path.name}: source inventory and metadata OK")
 
 
+LINUX_LOADERS = {
+    "linux-x86_64": "ld-linux-x86-64.so.2",
+    "linux-aarch64": "ld-linux-aarch64.so.1",
+}
+
+
 def audit_binary(path, platform):
-    if platform == "linux-x86_64":
+    if platform in LINUX_LOADERS:
         output = subprocess.check_output(["readelf", "-d", path], text=True)
         dependencies = set(re.findall(r"\(NEEDED\).*?\[([^\]]+)\]", output))
         allowed = {
@@ -163,7 +170,7 @@ def audit_binary(path, platform):
             "libpthread.so.0",
             "libdl.so.2",
             "librt.so.1",
-            "ld-linux-x86-64.so.2",
+            LINUX_LOADERS[platform],
         }
         require(
             dependencies and dependencies <= allowed,

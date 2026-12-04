@@ -6,6 +6,7 @@ buildf3d is a Python package for reading Autodesk Fusion F3D and F3Z files local
 - Read F3D manifests, assets, segments, and preview images.
 - List documents in an F3Z package, identify the root document, and inspect and validate XREF and DERIVED references.
 - Read the components, occurrences, and bodies of a design, and place every occurrence of an F3D or F3Z, including linked documents.
+- Read the appearances of bodies, occurrences, and faces, and the colour each placed body shows.
 
 ## Installation
 

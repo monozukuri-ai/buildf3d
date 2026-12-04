@@ -1,5 +1,11 @@
 //! Design model of one F3D document: components, occurrences, bodies, and the
-//! records that override visibility and placement along an occurrence path.
+//! records that override visibility, placement and appearance along an
+//! occurrence path.
+//!
+//! Appearance colours are display sRGB RGBA in 0..=1. A use stores its colour
+//! or leaves it to the material library of the document; both are resolved
+//! here. Appearances are supplementary: one that is not read leaves the
+//! design status as it is and is counted in `AppearanceSummary`.
 //!
 //! Lengths are centimeters. Placements are row-major 4×4 matrices applied to
 //! column vectors, so a child placement composes as `parent * child`. Body
@@ -7,6 +13,7 @@
 
 mod assembly;
 mod decode;
+mod library;
 mod stream;
 mod wire;
 
@@ -17,7 +24,7 @@ use std::sync::Arc;
 use serde::Serialize;
 
 pub use assembly::{AssemblyDocument, AssemblyInfo, BodyUseInfo, InstanceInfo};
-use decode::{Kind, RawContainer, RawOccurrence, Segment};
+use decode::{Kind, RawContainer, RawOccurrence, RawUse, Segment};
 use stream::Record;
 
 use crate::manifest::{self, RawSpan};
@@ -75,6 +82,38 @@ pub struct BodyContainerInfo {
     pub body_ids: Vec<u64>,
 }
 
+/// One use of an appearance of the material library.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct AppearanceInfo {
+    /// Appearance asset ID in the material library of the document.
+    pub id: String,
+    /// Library that the appearance was taken from.
+    pub library_id: String,
+    pub name: Option<String>,
+    /// Display colour, sRGB RGBA in 0..=1.
+    pub color: Option<[f32; 4]>,
+    /// `record` for a colour stored beside the use, `library` for one read
+    /// from the material library; `None` without a colour.
+    pub color_source: Option<&'static str>,
+}
+
+/// Appearance of single faces of a body.
+#[derive(Clone, Debug, Serialize)]
+pub struct FaceAppearanceInfo {
+    /// Value of the `NEUTRON_Material_attrib_def` attribute that the faces
+    /// carry in the ASM blob.
+    pub key: String,
+    pub appearance: AppearanceInfo,
+}
+
+/// Physical material of a body.
+#[derive(Clone, Debug, Serialize)]
+pub struct MaterialInfo {
+    pub id: String,
+    pub library_id: String,
+    pub name: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct BodyInfo {
     pub id: u64,
@@ -87,6 +126,37 @@ pub struct BodyInfo {
     pub visible: Option<bool>,
     pub blob_member: Option<String>,
     pub blob_key: Option<u64>,
+    pub material: Option<MaterialInfo>,
+    /// Appearance that the body record names.
+    pub appearance: Option<AppearanceInfo>,
+    /// `material` when that appearance belongs to the library of the
+    /// physical material, `body` when it was applied to the body.
+    pub appearance_source: Option<&'static str>,
+    pub face_appearances: Vec<FaceAppearanceInfo>,
+}
+
+/// Appearance applied to the occurrence at the end of a path, and to what is
+/// below it.
+#[derive(Clone, Debug, Serialize)]
+pub struct PathAppearanceInfo {
+    pub record_id: u64,
+    /// Occurrence IDs from the document root; empty for the root component.
+    pub path: Vec<u64>,
+    pub appearance: AppearanceInfo,
+}
+
+/// What was read of the appearances of a design.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct AppearanceSummary {
+    /// Material library members that were read.
+    pub libraries: Vec<String>,
+    /// Appearances of those libraries, and those that gave a colour.
+    pub library_appearances: u64,
+    pub library_colors: u64,
+    /// Path appearance records that were not decoded.
+    pub undecoded_paths: u64,
+    /// Current bodies whose appearance has no colour.
+    pub bodies_without_color: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -122,6 +192,8 @@ pub struct DesignInfo {
     /// Occurrence paths from the document root that are hidden.
     pub hidden_paths: Vec<Vec<u64>>,
     pub poses: Vec<PathPoseInfo>,
+    pub appearance_paths: Vec<PathAppearanceInfo>,
+    pub appearances: AppearanceSummary,
     pub geometry: &'static str,
     pub unknown_regions: Vec<RawSpan>,
     pub issues: Vec<Diagnostic>,
@@ -308,6 +380,8 @@ pub(crate) fn inspect(archive: &Archive) -> Result<DesignInfo, Error> {
         bodies: Vec::new(),
         hidden_paths: Vec::new(),
         poses: Vec::new(),
+        appearance_paths: Vec::new(),
+        appearances: AppearanceSummary::default(),
         geometry: "blob_references",
         unknown_regions: Vec::new(),
         issues: Vec::new(),
@@ -611,6 +685,38 @@ pub(crate) fn inspect(archive: &Archive) -> Result<DesignInfo, Error> {
         });
         blob_members.push(member);
     }
+    // Colours that the records leave to the material library.
+    let libraries = library::read(archive, &located.folder, &mut total)?;
+    let mut library_colors: HashMap<&str, [f32; 4]> = HashMap::new();
+    for library in &libraries {
+        info.appearances.libraries.push(library.member.clone());
+        info.appearances.library_appearances += library.appearances.len() as u64;
+        for appearance in &library.appearances {
+            if let Some(color) = appearance.color {
+                info.appearances.library_colors += 1;
+                library_colors
+                    .entry(appearance.id.as_str())
+                    .or_insert(color);
+            }
+        }
+    }
+    let resolved = |raw: RawUse| {
+        let (color, color_source) = match raw.color {
+            Some(color) => (Some(color), Some("record")),
+            None => match library_colors.get(raw.id.as_str()) {
+                Some(color) => (Some(*color), Some("library")),
+                None => (None, None),
+            },
+        };
+        AppearanceInfo {
+            id: raw.id,
+            library_id: raw.library,
+            name: raw.name,
+            color,
+            color_source,
+        }
+    };
+
     let (mut unanchored, mut unmapped, mut blobless) = (0, 0, 0);
     for record in of(Kind::Body) {
         let id = record.entity;
@@ -641,6 +747,27 @@ pub(crate) fn inspect(archive: &Archive) -> Result<DesignInfo, Error> {
                 blobless += 1;
             }
         }
+        let material = raw.material.map(|material| MaterialInfo {
+            id: material.id,
+            library_id: material.library,
+            name: material.name,
+        });
+        let appearance = raw.appearance.map(&resolved);
+        // The appearance of a physical material lives in the library of
+        // that material.
+        let appearance_source = appearance.as_ref().map(|appearance| match &material {
+            Some(material)
+                if material
+                    .library_id
+                    .eq_ignore_ascii_case(&appearance.library_id) =>
+            {
+                "material"
+            }
+            _ => "body",
+        });
+        if state == "current" && appearance.as_ref().is_none_or(|a| a.color.is_none()) {
+            info.appearances.bodies_without_color += 1;
+        }
         info.bodies.push(BodyInfo {
             id,
             name: raw.name,
@@ -650,6 +777,17 @@ pub(crate) fn inspect(archive: &Archive) -> Result<DesignInfo, Error> {
             visible: raw.visible,
             blob_member: member,
             blob_key: key,
+            material,
+            appearance,
+            appearance_source,
+            face_appearances: raw
+                .face_appearances
+                .into_iter()
+                .map(|(key, appearance)| FaceAppearanceInfo {
+                    key,
+                    appearance: resolved(appearance),
+                })
+                .collect(),
         });
     }
     if segment.work.exhausted() {
@@ -693,6 +831,18 @@ pub(crate) fn inspect(archive: &Archive) -> Result<DesignInfo, Error> {
                 }
             }
             Err(reason) => notes.undecoded(Kind::HiddenPath, record, reason),
+        }
+    }
+    // A record that is not decoded is counted, not reported: the design is
+    // read the same without it.
+    for record in of(Kind::PathAppearance) {
+        match segment.path_appearance(record, &ordinals) {
+            Ok(found) => info.appearance_paths.push(PathAppearanceInfo {
+                record_id: record.entity,
+                path: found.chain,
+                appearance: resolved(found.appearance),
+            }),
+            Err(_) => info.appearances.undecoded_paths += 1,
         }
     }
     let mut posed: HashSet<(&'static str, Vec<u64>)> = HashSet::new();

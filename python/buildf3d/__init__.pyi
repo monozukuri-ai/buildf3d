@@ -35,6 +35,7 @@ from ._native import (
 from ._native import OccurrenceInfo as OccurrenceInfo
 from ._native import PackageDocument as PackageDocument
 from ._native import PackageInfo as PackageInfo
+from ._native import PathAppearanceInfo as PathAppearanceInfo
 from ._native import PathPoseInfo as PathPoseInfo
 from ._native import RawSpan as RawSpan
 from ._native import RedirectionInfo as RedirectionInfo

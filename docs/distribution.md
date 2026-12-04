@@ -9,6 +9,7 @@ Choose the `cp311-abi3` wheel for your platform.
 | Platform | Wheel platform tag | CPython versions tested |
 |---|---|---|
 | Linux x86_64 with glibc 2.28 or later | `manylinux_2_28_x86_64` | 3.11–3.15 |
+| Linux aarch64 with glibc 2.28 or later | `manylinux_2_28_aarch64` | 3.11–3.15 |
 | Windows x86_64 | `win_amd64` | 3.11, 3.15 |
 | macOS arm64 | `macosx_11_0_arm64` | 3.11, 3.15 |
 | macOS x86_64 | `macosx_11_0_x86_64` | 3.11, 3.15 |
@@ -18,7 +19,7 @@ The macOS wheels use a deployment target of 11.0. Installation tests run on macO
 For example, on Linux x86_64, install the downloaded wheel and check the CLI version.
 
 ```bash
-python -m pip install ./buildf3d-0.2.0-cp311-abi3-manylinux_2_28_x86_64.whl
+python -m pip install ./buildf3d-0.3.0-cp311-abi3-manylinux_2_28_x86_64.whl
 buildf3d --version
 ```
 
@@ -27,7 +28,7 @@ buildf3d --version
 You need Rust and a C compiler. The build uses the included `rust-toolchain.toml` and `Cargo.lock`.
 
 ```bash
-python -m pip install ./buildf3d-0.2.0.tar.gz
+python -m pip install ./buildf3d-0.3.0.tar.gz
 ```
 
 To install from a source checkout, run `python -m pip install .` from the repository root.

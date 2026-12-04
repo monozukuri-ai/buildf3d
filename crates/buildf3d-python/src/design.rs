@@ -1,10 +1,12 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use buildf3d_core::{
-    AssemblyInfo, BodyContainerInfo, BodyInfo, BodyUseInfo, ComponentInfo, DesignInfo,
-    InstanceInfo, OccurrenceInfo, PathPoseInfo,
+    AppearanceInfo, AssemblyInfo, BodyContainerInfo, BodyInfo, BodyUseInfo, ComponentInfo,
+    DesignInfo, InstanceInfo, OccurrenceInfo, PathAppearanceInfo, PathPoseInfo,
 };
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 
 use super::document::PyRawSpan;
 use super::document::spans;
@@ -50,6 +52,23 @@ design_item!(
 );
 design_item!(PyBodyInfo, "BodyInfo", BodyInfo, bodies);
 design_item!(PyPathPoseInfo, "PathPoseInfo", PathPoseInfo, poses);
+design_item!(
+    PyPathAppearanceInfo,
+    "PathAppearanceInfo",
+    PathAppearanceInfo,
+    appearance_paths
+);
+
+/// RGBA as a tuple of four floats.
+type Rgba = (f32, f32, f32, f32);
+
+fn rgba(color: Option<[f32; 4]>) -> Option<Rgba> {
+    color.map(|[r, g, b, a]| (r, g, b, a))
+}
+
+fn color_of(appearance: Option<&AppearanceInfo>) -> Option<Rgba> {
+    rgba(appearance.and_then(|appearance| appearance.color))
+}
 
 #[pymethods]
 impl PyComponentInfo {
@@ -193,6 +212,72 @@ impl PyBodyInfo {
     fn blob_key(&self) -> Option<u64> {
         self.item().blob_key
     }
+    #[getter]
+    fn material_id(&self) -> Option<&str> {
+        self.item().material.as_ref().map(|m| m.id.as_str())
+    }
+    #[getter]
+    fn material_name(&self) -> Option<&str> {
+        self.item().material.as_ref()?.name.as_deref()
+    }
+    #[getter]
+    fn appearance_id(&self) -> Option<&str> {
+        self.item().appearance.as_ref().map(|a| a.id.as_str())
+    }
+    #[getter]
+    fn appearance_name(&self) -> Option<&str> {
+        self.item().appearance.as_ref()?.name.as_deref()
+    }
+    #[getter]
+    fn appearance_source(&self) -> Option<&str> {
+        self.item().appearance_source
+    }
+    #[getter]
+    fn color(&self) -> Option<Rgba> {
+        color_of(self.item().appearance.as_ref())
+    }
+    /// Colour of the faces that carry each key; keys without a colour are left out.
+    #[getter]
+    fn face_colors(&self) -> BTreeMap<String, Rgba> {
+        self.item()
+            .face_appearances
+            .iter()
+            .filter_map(|face| Some((face.key.clone(), color_of(Some(&face.appearance))?)))
+            .collect()
+    }
+    /// Appearance ID of the faces that carry each key.
+    #[getter]
+    fn face_appearance_ids(&self) -> BTreeMap<String, String> {
+        self.item()
+            .face_appearances
+            .iter()
+            .map(|face| (face.key.clone(), face.appearance.id.clone()))
+            .collect()
+    }
+}
+
+#[pymethods]
+impl PyPathAppearanceInfo {
+    #[getter]
+    fn record_id(&self) -> u64 {
+        self.item().record_id
+    }
+    #[getter]
+    fn path(&self) -> Vec<u64> {
+        self.item().path.clone()
+    }
+    #[getter]
+    fn appearance_id(&self) -> &str {
+        &self.item().appearance.id
+    }
+    #[getter]
+    fn appearance_name(&self) -> Option<&str> {
+        self.item().appearance.name.as_deref()
+    }
+    #[getter]
+    fn color(&self) -> Option<Rgba> {
+        color_of(Some(&self.item().appearance))
+    }
 }
 
 #[pymethods]
@@ -297,6 +382,22 @@ impl PyDesignInfo {
     #[getter]
     fn poses(&self) -> Vec<PyPathPoseInfo> {
         PyPathPoseInfo::all(&self.inner)
+    }
+    #[getter]
+    fn appearance_paths(&self) -> Vec<PyPathAppearanceInfo> {
+        PyPathAppearanceInfo::all(&self.inner)
+    }
+    /// What was read of the appearances: library members and counts.
+    #[getter]
+    fn appearances<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let summary = &self.inner.appearances;
+        let out = PyDict::new(py);
+        out.set_item("libraries", summary.libraries.clone())?;
+        out.set_item("library_appearances", summary.library_appearances)?;
+        out.set_item("library_colors", summary.library_colors)?;
+        out.set_item("undecoded_paths", summary.undecoded_paths)?;
+        out.set_item("bodies_without_color", summary.bodies_without_color)?;
+        Ok(out)
     }
     #[getter]
     fn geometry(&self) -> &str {
@@ -424,6 +525,18 @@ impl PyBodyUseInfo {
     #[getter]
     fn visible(&self) -> bool {
         self.item().visible
+    }
+    #[getter]
+    fn appearance_source(&self) -> Option<&str> {
+        self.item().appearance_source
+    }
+    #[getter]
+    fn appearance_id(&self) -> Option<&str> {
+        self.item().appearance_id.as_deref()
+    }
+    #[getter]
+    fn color(&self) -> Option<Rgba> {
+        rgba(self.item().color)
     }
 }
 

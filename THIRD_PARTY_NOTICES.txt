@@ -17,6 +17,7 @@ RUST_STDLIB_COPYRIGHT.html is the notice shipped with the pinned Rust toolchain.
 Cargo dependencies
 This inventory covers normal and build dependencies for:
 x86_64-unknown-linux-gnu
+aarch64-unknown-linux-gnu
 x86_64-pc-windows-msvc
 aarch64-apple-darwin
 x86_64-apple-darwin

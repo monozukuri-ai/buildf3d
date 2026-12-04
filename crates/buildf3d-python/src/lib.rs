@@ -90,7 +90,8 @@ mod _native {
     #[pymodule_export]
     use super::design::{
         PyAssemblyDocument, PyAssemblyInfo, PyBodyContainerInfo, PyBodyInfo, PyBodyUseInfo,
-        PyComponentInfo, PyDesignInfo, PyInstanceInfo, PyOccurrenceInfo, PyPathPoseInfo,
+        PyComponentInfo, PyDesignInfo, PyInstanceInfo, PyOccurrenceInfo, PyPathAppearanceInfo,
+        PyPathPoseInfo,
     };
 
     #[pymodule_export]

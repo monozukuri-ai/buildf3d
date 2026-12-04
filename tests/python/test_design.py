@@ -571,3 +571,179 @@ def test_cli_design_and_assembly_layers(tmp_path):
     )
     assert done.returncode == 1
     assert json.loads(done.stdout)["issues"][0]["code"] == "configuration.invalid"
+
+
+def test_bodies_name_their_material_and_appearances():
+    design = fusion.read(d.painted_document()).read_design()
+    assert design.status == "complete" and design.issues == []
+    bodies = {b.id: b for b in design.bodies}
+    plate, tool, part, leaf = (
+        bodies[b] for b in (d.B_PLATE, d.B_TOOL, d.B_PART, d.B_LEAF)
+    )
+    steel = (d.asset_id(d.STEEL), "Steel")
+    for body in (plate, tool, part, leaf):
+        assert (body.material_id, body.material_name) == steel
+    # Applied to the body, with the colour stored beside the use.
+    assert (plate.appearance_id, plate.appearance_name) == (
+        d.PLATE_PAINT,
+        "PrismOpaque",
+    )
+    assert plate.appearance_source == "body"
+    assert plate.color == pytest.approx((0.2, 0.4, 0.6, 1.0))
+    # Faces: one colour stored beside the use, one read from the library.
+    assert plate.face_colors == {
+        d.face_key(1): (1.0, 0.0, 0.0, 1.0),
+        d.face_key(2): d.LIBRARY_COLORS[d.FACE_GREY],
+    }
+    assert plate.face_appearance_ids == {
+        d.face_key(1): d.asset_id(d.FACE_RED),
+        d.face_key(2): d.asset_id(d.FACE_GREY),
+    }
+    # The appearance of the material lives in the library of the material.
+    assert part.appearance_id == d.asset_id(d.STEEL_LOOK)
+    assert part.appearance_name == "Steel_physmat_aspects:Prism-1"
+    assert part.appearance_source == "material"
+    assert part.color == d.LIBRARY_COLORS[d.STEEL_LOOK]
+    # An appearance that the library does not hold has no colour.
+    assert (leaf.appearance_id, leaf.appearance_source) == (d.asset_id(d.GONE), "body")
+    assert leaf.color is None and leaf.face_colors == {}
+    assert (tool.appearance_id, tool.appearance_source, tool.color) == (None,) * 3
+    source = bodies[d.B_SOURCE]
+    assert (source.material_id, source.appearance_id, source.color) == (None,) * 3
+    assert [
+        (p.record_id, p.path, p.appearance_id, p.appearance_name, p.color)
+        for p in design.appearance_paths
+    ] == [
+        (
+            d.R_PAINT,
+            [d.OCC_A],
+            d.asset_id(d.OCC_PAINT),
+            "PrismOpaque",
+            d.LIBRARY_COLORS[d.OCC_PAINT],
+        ),
+        (
+            d.R_ROOT_PAINT,
+            [],
+            d.asset_id(d.ROOT_PAINT),
+            "PrismOpaque",
+            (0.0, 1.0, 0.0, 1.0),
+        ),
+    ]
+    assert design.appearances == {
+        "libraries": [d.LIBRARY_MEMBER],
+        "library_appearances": 3,
+        "library_colors": 3,
+        "undecoded_paths": 0,
+        "bodies_without_color": 2,
+    }
+    exported = design.to_dict()
+    assert exported["appearances"] == design.appearances
+    stored = next(b for b in exported["bodies"] if b["id"] == d.B_PLATE)
+    assert stored["material"] == {
+        "id": d.asset_id(d.STEEL),
+        "library_id": d.MATERIAL_LIBRARY,
+        "name": "Steel",
+    }
+    assert stored["appearance"]["color_source"] == "record"
+    assert stored["appearance"]["library_id"] == d.APPEARANCE_LIBRARY
+    assert stored["appearance_source"] == "body"
+    assert [f["appearance"]["color_source"] for f in stored["face_appearances"]] == [
+        "record",
+        "library",
+    ]
+    assert exported["appearance_paths"][0]["appearance"]["color_source"] == "library"
+    # A design without appearance records reads as before.
+    plain = fusion.read(d.design_document()).read_design()
+    assert plain.appearance_paths == [] and plain.appearances["libraries"] == []
+    assert all(b.color is None and b.material_id is None for b in plain.bodies)
+
+
+def test_placed_bodies_take_the_nearest_applied_appearance():
+    def uses(assembly):
+        return [
+            (u.instance, u.body_id, u.appearance_source, u.appearance_id, u.color)
+            for u in assembly.body_uses
+        ]
+
+    plate = (0, d.B_PLATE, "body", d.PLATE_PAINT, pytest.approx((0.2, 0.4, 0.6, 1.0)))
+    on_first = (
+        "occurrence",
+        d.asset_id(d.OCC_PAINT),
+        d.LIBRARY_COLORS[d.OCC_PAINT],
+    )
+    on_root = ("occurrence", d.asset_id(d.ROOT_PAINT), (0.0, 1.0, 0.0, 1.0))
+    # An appearance applied to the body stays, with or without a colour.
+    leaf = ("body", d.asset_id(d.GONE), None)
+    assembly = fusion.read(d.painted_document()).read_assembly()
+    assert assembly.status == "complete"
+    assert uses(assembly) == [
+        plate,
+        # No appearance of its own: the one applied to the root component.
+        (0, d.B_TOOL, *on_root),
+        # The material gives way to the appearance applied to the occurrence.
+        (1, d.B_PART, *on_first),
+        (2, d.B_LEAF, *leaf),
+        # The second occurrence has none of its own and takes the one above.
+        (3, d.B_PART, *on_root),
+        (4, d.B_LEAF, *leaf),
+    ]
+    exported = assembly.to_dict()["body_uses"][2]
+    assert exported["appearance_source"] == "occurrence"
+    assert exported["color"] == list(d.LIBRARY_COLORS[d.OCC_PAINT])
+    # Without an appearance above, a body shows the one of its material.
+    plain = fusion.read(d.painted_document(d.painted(root_paint=False))).read_assembly()
+    material = ("material", d.asset_id(d.STEEL_LOOK), d.LIBRARY_COLORS[d.STEEL_LOOK])
+    assert uses(plain) == [
+        plate,
+        (0, d.B_TOOL, None, None, None),
+        (1, d.B_PART, *on_first),
+        (2, d.B_LEAF, *leaf),
+        (3, d.B_PART, *material),
+        (4, d.B_LEAF, *leaf),
+    ]
+
+
+def test_path_appearances_follow_ordinals_in_the_newer_stream_form():
+    document = d.painted_document(d.painted(cookie=True), act=d.act_stream())
+    design = fusion.read(document).read_design()
+    assert design.status == "complete" and design.stream_form == "cookie-1234"
+    assert [p.path for p in design.appearance_paths] == [[d.OCC_A], []]
+    assert design.appearances["undecoded_paths"] == 0
+
+
+def test_appearances_that_are_not_read_leave_the_status():
+    # A library that is not a package, and a path record in another layout.
+    stream = d.painted()
+    stream.add(d.PATH_APPEARANCE, d.R_PAINT, b"\x01" + d.u32(1) + b"other layout")
+    archive = fusion.read(d.painted_document(stream, materials=b"not a package"))
+    design = archive.read_design()
+    assert design.status == "complete" and design.issues == []
+    assert design.appearances == {
+        "libraries": [],
+        "library_appearances": 0,
+        "library_colors": 0,
+        "undecoded_paths": 1,
+        "bodies_without_color": 3,
+    }
+    bodies = {b.id: b for b in design.bodies}
+    assert bodies[d.B_PART].color is None
+    assert bodies[d.B_PART].appearance_source == "material"
+    assert list(bodies[d.B_PLATE].face_colors) == [d.face_key(1)]
+    assert [p.record_id for p in design.appearance_paths] == [d.R_ROOT_PAINT]
+    assert archive.read_assembly().status == "complete"
+
+    def color(materials):
+        read = fusion.read(d.painted_document(materials=materials)).read_design()
+        part = next(b for b in read.bodies if b.id == d.B_PART)
+        return part.color, read.appearances["library_colors"]
+
+    grey = d.LIBRARY_COLORS[d.STEEL_LOOK]
+    # A connected texture and another block size do not move the colour.
+    assert color(d.library(textured=[d.STEEL_LOOK])) == (grey, 3)
+    assert color(d.library(stride=0x40)) == (grey, 3)
+    # Values that are not a display colour are not used.
+    assert color(d.library({d.STEEL_LOOK: (2.0, 0.0, 0.0, 1.0)})) == (None, 0)
+    assert color(d.library({d.STEEL_LOOK: (0.5, 0.5, 0.5, 0.0)})) == (None, 0)
+    # A record that names another appearance is not used.
+    renamed = {d.OCC_PAINT: grey}
+    assert color(d.library(renamed)) == (None, 1)

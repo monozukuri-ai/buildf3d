@@ -37,13 +37,25 @@
 //!                  [u8 tag, u32 m, m × u32, [ref → other segment]],
 //!                  ref → component, i32 cursor, u32 n,
 //!                  n × (u8, u8, ref → operation, placement)
+//! appearance use   4 × f32 RGBA, ref → asset manager, u8 stored,
+//!                  LP-UTF16 appearance, LP-UTF16 library, u32, LP-UTF16 name
+//! body             … u32 n, n × (LP-UTF16 guid, appearance use, u32, f32) …
+//!                  LP-UTF16 guid, ref → asset manager, LP-UTF16 material,
+//!                  LP-UTF16 library, u32, LP-UTF16 name …
+//!                  ref → scene node, LP-UTF16 name, appearance use …
+//! path appearance  component path, u8, appearance use, u32, f32,
+//!                  path closing
 //! ```
+//!
+//! The RGBA of an appearance use is display sRGB in 0..=1. It is meaningful
+//! when the stored byte is 1; otherwise the record leaves the colour to the
+//! material library of the document.
 
 use std::collections::HashMap;
 
 use super::stream::{Meta, Record, Records};
 use super::wire::{
-    RefKind, Reference, Work, find, i32_at, placement, reference, u32_at, u64_at, utf16_at,
+    RefKind, Reference, Work, f32_at, find, i32_at, placement, reference, u32_at, u64_at, utf16_at,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -62,13 +74,15 @@ pub(crate) enum Kind {
     SceneNode,
     Context,
     ActNode,
+    AssetManager,
+    PathAppearance,
     Other,
 }
 
 /// Type GUIDs as the type table stores them, the name used in diagnostics, and
 /// the type versions whose layout was checked against saved documents. A
 /// record of another version is still decoded, and reported.
-const KINDS: [(Kind, &str, &str, &[u32]); 14] = [
+const KINDS: [(Kind, &str, &str, &[u32]); 16] = [
     (
         Kind::Component,
         "E03784ED-5E19-4E14-B9F2-3B07017018CD",
@@ -154,6 +168,18 @@ const KINDS: [(Kind, &str, &str, &[u32]); 14] = [
         "ACT node",
         &[],
     ),
+    (
+        Kind::AssetManager,
+        "2C54F6D6-5C2B-4C4A-89A2-2AB486EF152D",
+        "asset manager",
+        &[],
+    ),
+    (
+        Kind::PathAppearance,
+        "10506394-5BEB-4090-9B33-CF4AC5EBF26D",
+        "path appearance",
+        &[2],
+    ),
 ];
 
 impl Kind {
@@ -216,11 +242,35 @@ pub(crate) struct RawComponent {
     pub layers: Option<(Vec<u64>, Vec<u64>)>,
 }
 
+/// One use of an appearance of the material library.
+pub(crate) struct RawUse {
+    pub id: String,
+    pub library: String,
+    pub name: Option<String>,
+    /// RGBA beside the use, when the record stores it.
+    pub color: Option<[f32; 4]>,
+}
+
+pub(crate) struct RawMaterial {
+    pub id: String,
+    pub library: String,
+    pub name: Option<String>,
+}
+
 pub(crate) struct RawBody {
     pub name: Option<String>,
     pub visible: Option<bool>,
     /// A visibility node names this body but its flag was not found.
     pub flag_missing: bool,
+    pub appearance: Option<RawUse>,
+    /// Appearances of single faces, by the key the faces carry in the ASM blob.
+    pub face_appearances: Vec<(String, RawUse)>,
+    pub material: Option<RawMaterial>,
+}
+
+pub(crate) struct RawPathAppearance {
+    pub chain: Vec<u64>,
+    pub appearance: RawUse,
 }
 
 pub(crate) struct RawPose {
@@ -248,6 +298,9 @@ struct Tail {
     role: String,
     owner: Option<u64>,
 }
+
+/// Face appearances kept per body; a saved body names a handful.
+const MAX_FACE_APPEARANCES: usize = 4096;
 
 pub(crate) struct Segment<'a> {
     pub bulk: &'a [u8],
@@ -598,19 +651,58 @@ impl<'a> Segment<'a> {
                 break;
             }
         }
-        // The name follows the first reference to a scene node.
+        // One pass over the references up to the first one to a scene node.
+        // The name follows that reference and the appearance of the body
+        // follows the name. A reference to the asset manager before it is
+        // part of a face appearance, or of the material when a string
+        // follows the reference directly.
         let b = &self.bulk[..record.end];
         let mut name = None;
+        let mut appearance = None;
+        let mut face_appearances: Vec<(String, RawUse)> = Vec::new();
+        let mut material = None;
         let mut p = record.body;
         while p + 12 < b.len() && self.work.spend(1) {
-            if b[p] == 1
-                && let Some(found) = reference(b, p)
-                && found.kind == RefKind::Local
-                && found.target.is_some_and(|target| target != 0)
-                && self.target_kind(&found) == Kind::SceneNode
-            {
-                name = utf16_at(b, found.end, 512).map(|(text, _)| text);
-                break;
+            if b[p] != 1 {
+                p += 1;
+                continue;
+            }
+            let Some(found) = reference(b, p)
+                .filter(|found| found.kind == RefKind::Local)
+                .filter(|found| found.target.is_some_and(|target| target != 0))
+            else {
+                p += 1;
+                continue;
+            };
+            match self.target_kind(&found) {
+                Kind::SceneNode => {
+                    if let Some((text, end)) = utf16_at(b, found.end, 512) {
+                        name = Some(text);
+                        appearance = self.appearance_use(b, end).map(|(found, _)| found);
+                    }
+                    break;
+                }
+                Kind::AssetManager => {
+                    if let Some(key) = Self::guid_before(b, p, record.body)
+                        && face_appearances.len() < MAX_FACE_APPEARANCES
+                        && !face_appearances.iter().any(|(known, _)| *known == key)
+                        && let Some((found, _)) = self.appearance_use(b, p - 16)
+                    {
+                        face_appearances.push((key, found));
+                    } else if material.is_none()
+                        && b.get(found.end).is_some_and(|byte| *byte > 1)
+                        && let Some((id, q)) = utf16_at(b, found.end, 1024)
+                        && id.chars().count() >= 36
+                        && let Some((library, q)) = utf16_at(b, q, 256)
+                    {
+                        material = Some(RawMaterial {
+                            id,
+                            library,
+                            name: utf16_at(b, q + 4, 512).map(|(text, _)| text),
+                        });
+                    }
+                }
+                _ => {}
             }
             p += 1;
         }
@@ -618,7 +710,62 @@ impl<'a> Segment<'a> {
             name,
             visible,
             flag_missing: !nodes.is_empty() && visible.is_none(),
+            appearance,
+            face_appearances,
+            material,
         }
+    }
+
+    /// Lower-case GUID string that ends sixteen bytes before `p`: the key of a
+    /// face appearance precedes the RGBA of its use.
+    fn guid_before(b: &[u8], p: usize, floor: usize) -> Option<String> {
+        let start = p.checked_sub(16 + 76)?;
+        if start < floor {
+            return None;
+        }
+        let (text, end) = utf16_at(b, start, 36)?;
+        (end + 16 == p
+            && text.len() == 36
+            && text.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-'))
+        .then(|| text.to_ascii_lowercase())
+    }
+
+    /// Appearance use whose RGBA starts at `p`, and the offset after its name.
+    fn appearance_use(&self, b: &[u8], p: usize) -> Option<(RawUse, usize)> {
+        let rgba = [
+            f32_at(b, p)?,
+            f32_at(b, p + 4)?,
+            f32_at(b, p + 8)?,
+            f32_at(b, p + 12)?,
+        ];
+        let manager = reference(b, p + 16)?;
+        if manager.kind != RefKind::Local || self.target_kind(&manager) != Kind::AssetManager {
+            return None;
+        }
+        let stored = *b.get(manager.end)?;
+        if stored > 1 {
+            return None;
+        }
+        let (id, q) = utf16_at(b, manager.end + 1, 1024)?;
+        if id.chars().count() < 36 {
+            return None;
+        }
+        let (library, q) = utf16_at(b, q, 256)?;
+        u32_at(b, q)?;
+        let (name, end) = match utf16_at(b, q + 4, 512) {
+            Some((text, end)) => (Some(text), end),
+            None => (None, q + 4),
+        };
+        let color = (stored == 1 && rgba.iter().all(|c| (0.0..=1.0).contains(c))).then_some(rgba);
+        Some((
+            RawUse {
+                id,
+                library,
+                name,
+                color,
+            },
+            end,
+        ))
     }
 
     fn path<'b>(&self, b: &'b [u8], p: usize) -> Option<(Vec<Reference<'b>>, usize)> {
@@ -731,6 +878,22 @@ impl<'a> Segment<'a> {
             return Err("empty occurrence chain");
         }
         Ok(ids)
+    }
+
+    /// Appearance applied along an occurrence chain. The chain is empty for an
+    /// appearance applied to the root component.
+    pub fn path_appearance(
+        &self,
+        record: &Record,
+        ordinals: &HashMap<u32, u64>,
+    ) -> Result<RawPathAppearance, &'static str> {
+        let b = &self.bulk[..record.end];
+        let (elements, p) = self.path(b, record.body).ok_or("component path")?;
+        let (appearance, q) = self.appearance_use(b, p + 1).ok_or("appearance")?;
+        // A zero word and a float follow the use.
+        let closing = self.closing(b, q + 8).ok_or("closing references")?;
+        let chain = self.chain_ids(&closing, Some(&elements), ordinals)?;
+        Ok(RawPathAppearance { chain, appearance })
     }
 
     pub fn path_pose(

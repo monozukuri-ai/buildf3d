@@ -29,7 +29,7 @@ See the runnable examples for [document and package JSON](../examples/inspect_fu
 | `archive.members` or `archive.read_member(name)` | List the outer ZIP members or return one member as `bytes`, checking decompression limits, size, and CRC. |
 | `archive.read_document()` | F3D `DocumentInfo` with the manifest, assets, segments, and spans for unparsed regions. |
 | `archive.read_package()` | F3Z `PackageInfo` with the root, document dependencies, and checks against the redirection data. |
-| `archive.read_design()` | F3D `DesignInfo` with components, occurrences, bodies, and the records that hide or pose an occurrence path. |
+| `archive.read_design()` | F3D `DesignInfo` with components, occurrences, bodies, their appearances, and the records that hide, pose, or colour an occurrence path. |
 | `archive.read_assembly()` | `AssemblyInfo` for an F3D or F3Z: every component occurrence placed in the frame of the root document. |
 | `archive.documents` | `list[DocumentInfo]` for F3D or `list[PackageDocument]` for F3Z. |
 | `archive.references` or `archive.root_document_id` | Package references or the root document ID. Raises an exception for unsupported scopes. |
@@ -68,9 +68,11 @@ Lengths are centimeters. A transform is a list of 16 numbers, a row-major 4×4 m
 | `components` | `ComponentInfo` with the name, the child `occurrence_ids`, the `container_ids` the component owns, and `body_ids`, the bodies of the current model. |
 | `occurrences` | `OccurrenceInfo` with the placed `component_id`, the stored `transform` relative to the parent component, and `parent_component_id`. `is_listed` is false for a record that its parent no longer lists. Such an occurrence is not part of the model. |
 | `body_containers` | `BodyContainerInfo` with the bodies a container holds, the ASM blob it names, and its `layer`. |
-| `bodies` | `BodyInfo` with the name, `state`, stored `visible` flag, and the blob reference `blob_member` and `blob_key`. |
+| `bodies` | `BodyInfo` with the name, `state`, stored `visible` flag, the blob reference `blob_member` and `blob_key`, and the material and appearance described under [Appearances](#appearances). |
 | `hidden_paths` | Occurrence paths from the document root that are hidden, each a list of occurrence IDs. A hidden path also hides everything under it. |
 | `poses` | `PathPoseInfo` with a `transform` relative to the document root for one occurrence `path`. `source` is `path_pose` or `operation_table`. |
+| `appearance_paths` | `PathAppearanceInfo` with the appearance applied to the occurrence at the end of `path`. An empty path is the root component. |
+| `appearances` | A dictionary of what was read: the `libraries` members, `library_appearances`, `library_colors`, `undecoded_paths`, and `bodies_without_color`. |
 | `root_component_id`, `root_occurrence_id` | The root of the model, or `None` when the reader cannot establish it. |
 
 A linked occurrence has `is_linked` set. Its component belongs to another document. `link_role` equals `ReferenceInfo.neutron_role` of the package reference to that document, and `linked_asset_id` is the Design asset GUID of that document when the record stores it.
@@ -99,6 +101,28 @@ The `placement` of an instance names the rule that gave its `transform`. The fir
 | `root` | The root component, at the identity. |
 
 A path record is relative to the root of the document that stores it, and its path can continue into linked documents. The reader checks each document on the way from the root, outermost first. `visible` is false for an instance under a hidden path. For a body use it is also false when the body is flagged hidden. Hidden instances and bodies stay in the lists.
+
+### Appearances
+
+A colour is a tuple of four numbers, display sRGB with alpha, each from 0 to 1. A record that uses an appearance stores its colour or leaves it to the material library of the document, an OPC package under `ProteinAssets.BlobParts`. The reader resolves both. In JSON, `color_source` is `record` or `library`.
+
+| Attribute | Content |
+|---|---|
+| `BodyInfo.material_id`, `material_name` | The physical material of the body. |
+| `BodyInfo.appearance_id`, `appearance_name`, `color` | The appearance that the body record names. |
+| `BodyInfo.appearance_source` | `material` when that appearance belongs to the library of the physical material, `body` when it was applied to the body. |
+| `BodyInfo.face_colors`, `face_appearance_ids` | Appearances of single faces, by key. A face carries its key as the last value of a `NEUTRON_Material_attrib_def` attribute in the ASM blob. `face_colors` leaves out a key without a colour. |
+| `BodyUseInfo.appearance_source`, `appearance_id`, `color` | The appearance of one placed body. |
+
+`read_assembly()` gives each body use the first of these appearances. Appearances of single faces stay with the body and apply on top.
+
+| `BodyUseInfo.appearance_source` | Rule |
+|---|---|
+| `body` | The appearance applied to the body. |
+| `occurrence` | The appearance applied to the nearest occurrence on the path of the instance, the instance included. The root component counts as the empty path. |
+| `material` | The appearance of the physical material. |
+
+An appearance is supplementary. A library or a path appearance record in another layout is counted in `appearances` and does not change `status`. A colour that the library does not give is `None`. Transparency and textures are not read.
 
 A record that matches no checked layout is left out. The result is then `partial`, an issue with code `design.record_form` names the record kind and the first such record, and `unknown_regions` holds spans for the first records of each kind. A type version that was not checked against saved files is decoded and reported as `design.type_version`. A design without a root component is `unsupported`. An assembly holds at most 500,000 instances, 2,000,000 body uses, and 256 nested levels. Larger inputs raise `ResourceLimitError`.
 

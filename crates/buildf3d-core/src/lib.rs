@@ -16,8 +16,9 @@ mod zip_index;
 
 pub use archive::{Archive, ArchiveKind, MemberInfo, ReadOptions, ValidationReport};
 pub use design::{
-    AssemblyDocument, AssemblyInfo, BodyContainerInfo, BodyInfo, BodyUseInfo, ComponentInfo,
-    DesignInfo, InstanceInfo, OccurrenceInfo, PathPoseInfo,
+    AppearanceInfo, AppearanceSummary, AssemblyDocument, AssemblyInfo, BodyContainerInfo, BodyInfo,
+    BodyUseInfo, ComponentInfo, DesignInfo, FaceAppearanceInfo, InstanceInfo, MaterialInfo,
+    OccurrenceInfo, PathAppearanceInfo, PathPoseInfo,
 };
 pub use diagnostic::{Diagnostic, Error, ErrorKind, Status};
 pub use document::{AssetInfo, DocumentInfo, SegmentInfo, SegmentInstance};

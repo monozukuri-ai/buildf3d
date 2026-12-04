@@ -49,6 +49,11 @@ pub(crate) fn i32_at(b: &[u8], p: usize) -> Option<i32> {
     Some(i32::from_le_bytes(bytes.try_into().ok()?))
 }
 
+pub(crate) fn f32_at(b: &[u8], p: usize) -> Option<f32> {
+    let bytes = b.get(p..p.checked_add(4)?)?;
+    Some(f32::from_le_bytes(bytes.try_into().ok()?))
+}
+
 pub(crate) fn u64_at(b: &[u8], p: usize) -> Option<u64> {
     let bytes = b.get(p..p.checked_add(8)?)?;
     Some(u64::from_le_bytes(bytes.try_into().ok()?))

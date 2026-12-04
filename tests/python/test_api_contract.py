@@ -24,7 +24,7 @@ import buildf3d as fusion
 import pytest
 from buildf3d import types as schema
 
-from .design_fixtures import design_document
+from .design_fixtures import painted_document
 from .manifest_fixtures import document, text
 from .package_fixtures import package, values
 from .zip_fixtures import make_zip
@@ -71,7 +71,7 @@ def model_instances():
     doc = archive.read_document()
     pkg_archive = fusion.read(package())
     pkg = pkg_archive.read_package()
-    designed = fusion.read(design_document())
+    designed = fusion.read(painted_document())
     design = designed.read_design()
     assembly = designed.read_assembly()
     return [
@@ -81,6 +81,7 @@ def model_instances():
         design.body_containers[0],
         design.bodies[0],
         design.poses[0],
+        design.appearance_paths[0],
         assembly,
         assembly.documents[0],
         assembly.instances[0],
@@ -112,7 +113,7 @@ def model_instances():
 def test_json_types_match_native_shapes_and_copies_are_independent():
     archive = fusion.read(document())
     package_archive = fusion.read(package())
-    designed = fusion.read(design_document())
+    designed = fusion.read(painted_document())
     for view, contract in [
         (archive, schema.ArchiveJSON),
         (archive.read_document(), schema.DocumentJSON),

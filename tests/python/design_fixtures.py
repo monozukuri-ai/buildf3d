@@ -1,6 +1,8 @@
 """Synthetic Design segment streams built from the documented record grammar."""
 
+import io
 import struct
+import zipfile
 
 from .manifest_fixtures import document, text, u32
 
@@ -18,6 +20,11 @@ OPERATION_TABLE = "549FBB80-B890-473E-A5C0-415D3D9BF4E6"
 SCENE = "702b9cd2-537c-429e-8cc4-22beeeb98c37"
 CONTEXT = "F9CB8717-EB86-47F2-AAA7-39E142C57A09"
 ACT_NODE = "96E1B59A-1989-4493-AA92-67E6072135F6"
+ASSET_MANAGER = "2C54F6D6-5C2B-4C4A-89A2-2AB486EF152D"
+PATH_APPEARANCE = "10506394-5BEB-4090-9B33-CF4AC5EBF26D"
+# Libraries that the uses name: appearances, and materials with their appearances.
+APPEARANCE_LIBRARY = "BA5EE55E-9982-449B-9D66-9F036540E140"
+MATERIAL_LIBRARY = "C1EEA57C-3F56-45FC-B8CB-A9EC46A9994C"
 OTHER_TYPE = "0BADC0DE-0000-4000-8000-000000000001"
 BASE_TYPE = "0BADC0DE-0000-4000-8000-000000000002"
 STREAM_GUID = "0badc0de-0000-4000-8000-000000000003"
@@ -36,6 +43,7 @@ VERSIONS = {
     HIDDEN_PATH: 1,
     PATH_POSE: 0,
     OPERATION_TABLE: 4,
+    PATH_APPEARANCE: 2,
 }
 
 IDENTITY = [
@@ -76,6 +84,16 @@ SCENE_OF = {
 }
 N_PLATE, N_TOOL, CONTEXT_ID = 60, 61, 70
 R_HIDE, R_POSE, R_TABLE, R_ROOT_TABLE, R_OTHER = 80, 81, 82, 83, 90
+MANAGER, R_PAINT, R_ROOT_PAINT = 1, 84, 85
+# Appearance asset IDs of the painted sample.
+PLATE_PAINT, FACE_RED, FACE_GREY = (
+    "PLATE-PAINT-0000-4000-8000-000000000001",
+    "FACE-RED",
+    "FACE-GREY",
+)
+STEEL, STEEL_LOOK, GONE = "STEEL-0000-0000-4000-8000-000000000002", "STEEL-LOOK", "GONE"
+OCC_PAINT, ROOT_PAINT = "OCC-PAINT", "ROOT-PAINT"
+LIBRARY_MEMBER = "Root[Active]/ProteinAssets.BlobParts/ProteinAsset.sample.protein"
 BLOBS = {
     M_ROOT: "BREP.root.smbh",
     M_SOURCES: "BREP.sources.smb",
@@ -176,11 +194,49 @@ def visibility_node(body):
     return b"\x00\x00" + text(node_guid(body), True) + b"\x00\x01" + ref(body)
 
 
-def body(entity, name, *, visible=None):
+def asset_id(value):
+    """Appearance and material IDs are GUID strings, some with suffixes."""
+    return value if len(value) >= 36 else f"{value:-<36}"
+
+
+def use(asset, *, color=None, library=APPEARANCE_LIBRARY, name="PrismOpaque"):
+    """An appearance use. The colour is stored when given, otherwise left to the library."""
+    rgba = struct.pack("<4f", *(color or (0.0, 0.0, 0.0, 1.0)))
+    named = (
+        text(asset_id(asset), True) + text(library, True) + u32(0) + text(name, True)
+    )
+    return rgba + ref(MANAGER) + bytes([color is not None]) + named
+
+
+def use_tail():
+    return u32(0) + struct.pack("<f", 1.0)
+
+
+def face_key(number):
+    return f"0badc0de-0000-4000-8000-00000000f{number:03d}"
+
+
+def material(asset, name, *, library=MATERIAL_LIBRARY):
+    named = (
+        text(asset_id(asset), True) + text(library, True) + u32(0) + text(name, True)
+    )
+    return text(node_guid(999), True) + ref(MANAGER) + named
+
+
+def body(entity, name, *, visible=None, appearance=None, faces=(), made_of=None):
     out = b"\x00" * 6
     if visible is not None:
         out += b"\x01" + bytes([visible]) + b"\x00" * 46 + text(node_guid(entity), True)
-    return out + b"\x00" * 4 + ref(SCENE_OF[entity]) + text(name, True) + b"\x00" * 13
+    out += b"\x00" * 4
+    if faces:
+        groups = b"".join(text(key, True) + used + use_tail() for key, used in faces)
+        out += u32(1) + b"\x01" + u32(len(faces)) + groups
+    if made_of is not None:
+        out += made_of
+    out += ref(SCENE_OF[entity]) + text(name, True)
+    if appearance is not None:
+        out += appearance + use_tail()
+    return out + b"\x00" * 13
 
 
 def path(elements):
@@ -203,6 +259,10 @@ def hidden_path(elements, chain, *, value=0, **options):
 
 def path_pose(elements, matrix, chain, **options):
     return path(elements) + placement(matrix) + closing(chain, **options)
+
+
+def path_appearance(elements, used, chain, **options):
+    return path(elements) + b"\x00" + used + use_tail() + closing(chain, **options)
 
 
 def operation_table(chain, rows, cursor, owner, *, version=4, ordinals=None):
@@ -344,6 +404,133 @@ def sample(*, cookie=False):
     s.add(OPERATION_TABLE, R_ROOT_TABLE, operation_table([], [None], 0, ROOT))
     s.add(OTHER_TYPE, R_OTHER, b"not decoded")
     return s
+
+
+def painted(*, cookie=False, root_paint=True):
+    """The sample with materials and appearances on bodies, faces and paths."""
+    s = sample(cookie=cookie)
+    s.add(ASSET_MANAGER, MANAGER, b"\x00" * 4, name="ProteinAssetManager")
+    steel = material(STEEL, "Steel")
+    faces = [
+        (face_key(1), use(FACE_RED, color=(1.0, 0.0, 0.0, 1.0))),
+        (face_key(2), use(FACE_GREY)),
+    ]
+    plate = use(PLATE_PAINT, color=(0.2, 0.4, 0.6, 1.0))
+    look = use(
+        STEEL_LOOK, library=MATERIAL_LIBRARY, name="Steel_physmat_aspects:Prism-1"
+    )
+    for entity, name, visible, options in [
+        (
+            B_PLATE,
+            "Plate",
+            True,
+            {"appearance": plate, "faces": faces, "made_of": steel},
+        ),
+        (B_TOOL, "Tool", False, {"made_of": steel}),
+        (B_PART, "PartBody", None, {"appearance": look, "made_of": steel}),
+        (B_LEAF, "LeafBody", None, {"appearance": use(GONE), "made_of": steel}),
+    ]:
+        s.add(BODY, entity, body(entity, name, visible=visible, **options))
+    numbered = {"ordinals": [1]} if cookie else {}
+    chain = [] if cookie else [OCC_A]
+    applied = path_appearance([OCC_A, PART], use(OCC_PAINT), chain, **numbered)
+    s.add(PATH_APPEARANCE, R_PAINT, applied)
+    if root_paint:
+        root = path_appearance([ROOT], use(ROOT_PAINT, color=(0.0, 1.0, 0.0, 1.0)), [])
+        s.add(PATH_APPEARANCE, R_ROOT_PAINT, root)
+    return s
+
+
+COMMON_SCHEMA = """<?xml version="1.0" encoding="utf-8"?>
+<AssetSchema><UID val="CommonSchema"/>
+<String id="AssetLibID" val="" label="AssetLibID"/>
+<String id="BaseSchema" public="false" definitionIteratorData="true" val=""/>
+<Uuid id="ExchangeGUID" val=""/>
+<Integer id="SchemaVersion" public="false" readonly="true" val="4"/>
+<Integer id="revision" public="false" val="1"/>
+</AssetSchema>"""
+OPAQUE_SCHEMA = """<?xml version="1.0" encoding="utf-8"?>
+<AssetSchema><UID val="PrismOpaqueSchema"/><Base val="CommonSchema"/>
+<type val="materialappearance"/>
+<ui id="UIDefinition" public="false" readonly="true" val="Mats/PrismOpaque/UI.xml"/>
+<Color id="opaque_albedo" allowconnectedassets="single"/>
+<Boolean id="opaque_emission" val="false"/>
+<Float id="opaque_f0" allowconnectedassets="single" val="0.02"><Bounds min="0" max="1"/></Float>
+<Float id="opaque_luminance" unit="CandelasPerSquareMeter" val="0"/>
+<Distance id="opaque_mfp" unit="MilliMeter" val="0.5"/>
+<Choice id="surface_ndf_type" val="surface_ndf_ggx"><ChoiceValue id="surface_ndf_ggx" val="1"/></Choice>
+<Reference id="surface_normal" allowconnectedassets="single" val=""/>
+</AssetSchema>"""
+LIBRARY_COLORS = {
+    FACE_GREY: (0.25, 0.25, 0.25, 1.0),
+    STEEL_LOOK: (0.5, 0.5, 0.5, 1.0),
+    OCC_PAINT: (0.75, 0.5, 0.125, 1.0),
+}
+
+
+def counted(value):
+    data = value.encode("utf-8")
+    return u32(len(data)) + data
+
+
+def library_record(asset, color, *, texture=None):
+    """Instance record of an opaque appearance, properties in byte order of their ids."""
+    connected = b"\x00"
+    if texture is not None:
+        connected = b"\x01\x01" + u32(1) + counted(texture)
+    return b"".join(
+        [
+            counted("PrismOpaqueSchema") + counted(asset_id(asset)),
+            counted("Prism-1") + counted(APPEARANCE_LIBRARY) + u32(0),
+            struct.pack("<4d", *color) + connected,  # opaque_albedo
+            b"\x00",  # opaque_emission
+            struct.pack("<d", 0.02) + b"\x00",  # opaque_f0
+            u32(0x37001) + struct.pack("<d", 0.0),  # opaque_luminance
+            u32(0x200E) + struct.pack("<d", 0.5),  # opaque_mfp
+            struct.pack("<i", 1),  # revision
+            struct.pack("<i", 1),  # surface_ndf_type
+            b"\x00",  # surface_normal
+        ]
+    )
+
+
+def library(colors=None, *, stride=0x88, textured=()):
+    """Material library package with one opaque appearance per colour."""
+    colors = LIBRARY_COLORS if colors is None else colors
+    stream = u32(stride) + b"\xff" * 8 + u32(0)
+    contents, block = b"", 0
+    for asset, color in colors.items():
+        texture = "TEXTURE-1" if asset in textured else None
+        payload = library_record(asset, color, texture=texture)
+        contents += counted(asset_id(asset)) + counted("materialappearance")
+        contents += u32(block) + u32(block) + counted("PrismOpaqueSchema")
+        size = stride - 8
+        chunks = [payload[i : i + size] for i in range(0, len(payload), size)]
+        for index, chunk in enumerate(chunks):
+            block += 1
+            following = 0xFFFFFFFF if index + 1 == len(chunks) else block
+            head = u32(following) + struct.pack("<HH", len(chunk), index == 0)
+            stream += head + chunk.ljust(size, b"\x00")
+    contents += counted(asset_id(STEEL)) + counted("physicalmaterial")
+    contents += u32(0) + u32(0) + counted("PhysMatSchema")
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as package:
+        package.writestr("LIB/AssetData/AssetTableOfContents.bin", contents)
+        package.writestr("LIB/AssetData/InstanceProperties.bin", stream)
+        package.writestr("LIB/Schemas/CommonSchema.xml", COMMON_SCHEMA)
+        package.writestr("LIB/Schemas/PrismOpaqueSchema.xml", OPAQUE_SCHEMA)
+        package.writestr("LIB/Schemas/cnx.xml", "<root/>")
+        package.writestr("[Content_Types].xml", "<Types/>")
+    return out.getvalue()
+
+
+def painted_document(stream=None, *, materials=None, **options):
+    """The painted sample with its material library."""
+    stream = painted() if stream is None else stream
+    materials = library() if materials is None else materials
+    return design_document(
+        stream, extra=[*blobs(), (LIBRARY_MEMBER, materials)], **options
+    )
 
 
 def act_stream():

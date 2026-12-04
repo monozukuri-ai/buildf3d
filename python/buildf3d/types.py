@@ -23,6 +23,9 @@ BodyState: TypeAlias = Literal[
     "current", "derived", "unresolved", "removed", "unlisted"
 ]
 PoseSource: TypeAlias = Literal["path_pose", "operation_table"]
+ColorSource: TypeAlias = Literal["record", "library"]
+BodyAppearanceSource: TypeAlias = Literal["body", "material"]
+UseAppearanceSource: TypeAlias = Literal["body", "occurrence", "material"]
 Placement: TypeAlias = Literal["root", "occurrence", "path_pose", "operation_table"]
 JSONValue: TypeAlias = (
     None | bool | int | float | str | list["JSONValue"] | dict[str, "JSONValue"]
@@ -298,6 +301,25 @@ class BodyContainerJSON(TypedDict):
     body_ids: list[int]
 
 
+class AppearanceJSON(TypedDict):
+    id: str
+    library_id: str
+    name: str | None
+    color: list[float] | None
+    color_source: ColorSource | None
+
+
+class FaceAppearanceJSON(TypedDict):
+    key: str
+    appearance: AppearanceJSON
+
+
+class MaterialJSON(TypedDict):
+    id: str
+    library_id: str
+    name: str | None
+
+
 class BodyJSON(TypedDict):
     id: int
     name: str | None
@@ -307,6 +329,10 @@ class BodyJSON(TypedDict):
     visible: bool | None
     blob_member: str | None
     blob_key: int | None
+    material: MaterialJSON | None
+    appearance: AppearanceJSON | None
+    appearance_source: BodyAppearanceSource | None
+    face_appearances: list[FaceAppearanceJSON]
 
 
 class PathPoseJSON(TypedDict):
@@ -314,6 +340,20 @@ class PathPoseJSON(TypedDict):
     source: PoseSource
     path: list[int]
     transform: list[float]
+
+
+class PathAppearanceJSON(TypedDict):
+    record_id: int
+    path: list[int]
+    appearance: AppearanceJSON
+
+
+class AppearanceSummaryJSON(TypedDict):
+    libraries: list[str]
+    library_appearances: int
+    library_colors: int
+    undecoded_paths: int
+    bodies_without_color: int
 
 
 class DesignJSON(TypedDict):
@@ -336,6 +376,8 @@ class DesignJSON(TypedDict):
     bodies: list[BodyJSON]
     hidden_paths: list[list[int]]
     poses: list[PathPoseJSON]
+    appearance_paths: list[PathAppearanceJSON]
+    appearances: AppearanceSummaryJSON
     geometry: Literal["blob_references"]
     unknown_regions: list[RawSpanJSON]
     issues: list[DiagnosticJSON]
@@ -364,6 +406,9 @@ class BodyUseJSON(TypedDict):
     document_id: str
     body_id: int
     visible: bool
+    appearance_source: UseAppearanceSource | None
+    appearance_id: str | None
+    color: list[float] | None
 
 
 class AssemblyJSON(TypedDict):

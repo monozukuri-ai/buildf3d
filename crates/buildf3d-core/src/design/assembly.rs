@@ -11,6 +11,15 @@
 //! stores them, and their paths continue into linked documents. Each document
 //! on the way from the root is therefore tried, outermost first, with the
 //! occurrence path counted from that document's root.
+//!
+//! Appearance of one placed body, first match wins:
+//!
+//! 1. the appearance applied to the body,
+//! 2. the appearance applied to the nearest occurrence on its path, the
+//!    instance itself included; the root component counts as the empty path,
+//! 3. the appearance of the physical material of the body.
+//!
+//! Appearances of single faces stay with the body (`BodyInfo`).
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -19,7 +28,7 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use super::wire::{IDENTITY, multiply};
-use super::{BodyInfo, ComponentInfo, DesignInfo, OccurrenceInfo};
+use super::{AppearanceInfo, BodyInfo, ComponentInfo, DesignInfo, OccurrenceInfo};
 use crate::{Archive, ArchiveKind, Diagnostic, Error, ErrorKind, Status};
 
 const MAX_INSTANCES: usize = 500_000;
@@ -61,6 +70,12 @@ pub struct BodyUseInfo {
     pub body_id: u64,
     /// The instance is visible and the body is not flagged hidden.
     pub visible: bool,
+    /// `body`, `occurrence` or `material`: what gives this placed body its
+    /// appearance. `None` when the body record names none.
+    pub appearance_source: Option<&'static str>,
+    pub appearance_id: Option<Arc<str>>,
+    /// Display colour of that appearance, sRGB RGBA in 0..=1.
+    pub color: Option<[f32; 4]>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -108,7 +123,17 @@ struct Index<'a> {
     hidden: HashSet<&'a [u64]>,
     /// Path poses, then operation tables.
     poses: [HashMap<&'a [u64], &'a [f64; 16]>; 2],
+    /// Appearance applied along a path; the last record of a path wins.
+    appearances: HashMap<&'a [u64], Applied<'a>>,
+    body_appearances: HashMap<u64, Arc<str>>,
     used: Cell<bool>,
+}
+
+/// An appearance applied along a path, with its ID ready to share.
+#[derive(Clone)]
+struct Applied<'a> {
+    appearance: &'a AppearanceInfo,
+    id: Arc<str>,
 }
 
 impl<'a> Index<'a> {
@@ -135,6 +160,24 @@ impl<'a> Index<'a> {
             bodies: design.bodies.iter().map(|b| (b.id, b)).collect(),
             hidden: design.hidden_paths.iter().map(Vec::as_slice).collect(),
             poses,
+            appearances: design
+                .appearance_paths
+                .iter()
+                .map(|applied| {
+                    (
+                        applied.path.as_slice(),
+                        Applied {
+                            appearance: &applied.appearance,
+                            id: applied.appearance.id.as_str().into(),
+                        },
+                    )
+                })
+                .collect(),
+            body_appearances: design
+                .bodies
+                .iter()
+                .filter_map(|body| Some((body.id, body.appearance.as_ref()?.id.as_str().into())))
+                .collect(),
             used: Cell::new(false),
         }
     }
@@ -148,7 +191,7 @@ struct Frame {
     chain: Vec<u64>,
 }
 
-struct Visit {
+struct Visit<'a> {
     parent: Option<u32>,
     document: usize,
     component: u64,
@@ -156,6 +199,8 @@ struct Visit {
     world: [f64; 16],
     placement: &'static str,
     visible: bool,
+    /// Appearance applied to this instance or the nearest one above it.
+    appearance: Option<Applied<'a>>,
     frames: Vec<Frame>,
     depth: u32,
 }
@@ -301,6 +346,7 @@ pub(crate) fn inspect(archive: &Archive) -> Result<AssemblyInfo, Error> {
             world: IDENTITY,
             placement: "root",
             visible: true,
+            appearance: indexes[document].appearances.get(&[][..]).cloned(),
             frames: vec![Frame {
                 document,
                 world: IDENTITY,
@@ -346,15 +392,30 @@ pub(crate) fn inspect(archive: &Archive) -> Result<AssemblyInfo, Error> {
             ));
         }
         for body_id in &component.body_ids {
+            let body = index.bodies.get(body_id);
+            let own = body.and_then(|body| body.appearance.as_ref());
+            let own_id = || index.body_appearances.get(body_id).cloned();
+            let (appearance_source, appearance_id, color) =
+                match (own, body.and_then(|body| body.appearance_source)) {
+                    (Some(own), Some("body")) => (Some("body"), own_id(), own.color),
+                    (own, _) => match (&visit.appearance, own) {
+                        (Some(applied), _) => (
+                            Some("occurrence"),
+                            Some(applied.id.clone()),
+                            applied.appearance.color,
+                        ),
+                        (None, Some(own)) => (Some("material"), own_id(), own.color),
+                        (None, None) => (None, None, None),
+                    },
+                };
             body_uses.push(BodyUseInfo {
                 instance: at,
                 document_id: index.id.clone(),
                 body_id: *body_id,
-                visible: visit.visible
-                    && index
-                        .bodies
-                        .get(body_id)
-                        .is_none_or(|body| body.visible != Some(false)),
+                visible: visit.visible && body.is_none_or(|body| body.visible != Some(false)),
+                appearance_source,
+                appearance_id,
+                color,
             });
         }
 
@@ -479,6 +540,17 @@ pub(crate) fn inspect(archive: &Archive) -> Result<AssemblyInfo, Error> {
                     "the assembly nests occurrences deeper than 256 levels",
                 ));
             }
+            // An appearance applied to this instance, by the outermost
+            // document that names it; otherwise the one in effect above.
+            let appearance = frames
+                .iter()
+                .find_map(|frame| {
+                    indexes[frame.document]
+                        .appearances
+                        .get(frame.chain.as_slice())
+                })
+                .or(visit.appearance.as_ref())
+                .cloned();
             children.push(Visit {
                 parent: Some(at),
                 document,
@@ -487,6 +559,7 @@ pub(crate) fn inspect(archive: &Archive) -> Result<AssemblyInfo, Error> {
                 world,
                 placement,
                 visible: visit.visible && !hidden,
+                appearance,
                 frames,
                 depth: visit.depth + 1,
             });

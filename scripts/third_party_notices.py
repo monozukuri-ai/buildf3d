@@ -1,4 +1,4 @@
-"""Collect upstream license texts for the locked builds on the four release targets."""
+"""Collect upstream license texts for the locked builds on the release targets."""
 
 import argparse
 import json
@@ -9,6 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = (
     "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
     "x86_64-pc-windows-msvc",
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
