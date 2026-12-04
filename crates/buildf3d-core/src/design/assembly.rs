@@ -33,6 +33,7 @@ use crate::{Archive, ArchiveKind, Diagnostic, Error, ErrorKind, Status};
 
 const MAX_INSTANCES: usize = 500_000;
 const MAX_BODY_USES: usize = 2_000_000;
+const MAX_CANVAS_USES: usize = 100_000;
 const MAX_DEPTH: u32 = 256;
 
 #[derive(Clone, Debug, Serialize)]
@@ -78,6 +79,18 @@ pub struct BodyUseInfo {
     pub color: Option<[f32; 4]>,
 }
 
+/// One placed canvas: a canvas of the component of an instance.
+#[derive(Clone, Debug, Serialize)]
+pub struct CanvasUseInfo {
+    /// Index into `AssemblyInfo::instances`; its transform places the canvas.
+    pub instance: u32,
+    pub document_id: Arc<str>,
+    pub canvas_id: u64,
+    /// False when the instance is hidden. Whether the canvas itself is shown
+    /// is not decoded.
+    pub visible: bool,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct AssemblyInfo {
     pub schema_version: u32,
@@ -89,6 +102,7 @@ pub struct AssemblyInfo {
     pub documents: Vec<AssemblyDocument>,
     pub instances: Vec<InstanceInfo>,
     pub body_uses: Vec<BodyUseInfo>,
+    pub canvas_uses: Vec<CanvasUseInfo>,
     pub issues: Vec<Diagnostic>,
 }
 
@@ -263,6 +277,7 @@ pub(crate) fn inspect(archive: &Archive) -> Result<AssemblyInfo, Error> {
         documents: Vec::new(),
         instances: Vec::new(),
         body_uses: Vec::new(),
+        canvas_uses: Vec::new(),
         issues: Vec::new(),
     };
     // Source document and link role to target document; `None` when one role
@@ -336,6 +351,7 @@ pub(crate) fn inspect(archive: &Archive) -> Result<AssemblyInfo, Error> {
     let mut instances: Vec<InstanceInfo> = Vec::new();
     let mut instance_documents: Vec<usize> = Vec::new();
     let mut body_uses: Vec<BodyUseInfo> = Vec::new();
+    let mut canvas_uses: Vec<CanvasUseInfo> = Vec::new();
     let mut stack = Vec::new();
     if let Some((document, component)) = root {
         stack.push(Visit {
@@ -416,6 +432,20 @@ pub(crate) fn inspect(archive: &Archive) -> Result<AssemblyInfo, Error> {
                 appearance_source,
                 appearance_id,
                 color,
+            });
+        }
+        if canvas_uses.len() + component.canvas_ids.len() > MAX_CANVAS_USES {
+            return Err(limit(
+                "limit.design_canvas_uses",
+                "the assembly exceeds 100000 placed canvases",
+            ));
+        }
+        for canvas_id in &component.canvas_ids {
+            canvas_uses.push(CanvasUseInfo {
+                instance: at,
+                document_id: index.id.clone(),
+                canvas_id: *canvas_id,
+                visible: visit.visible,
             });
         }
 
@@ -602,6 +632,7 @@ pub(crate) fn inspect(archive: &Archive) -> Result<AssemblyInfo, Error> {
     info.status = status;
     info.instances = instances;
     info.body_uses = body_uses;
+    info.canvas_uses = canvas_uses;
     info.issues = issues;
     Ok(info)
 }

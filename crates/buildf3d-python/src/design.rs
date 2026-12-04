@@ -2,8 +2,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use buildf3d_core::{
-    AppearanceInfo, AssemblyInfo, BodyContainerInfo, BodyInfo, BodyUseInfo, ComponentInfo,
-    DesignInfo, InstanceInfo, OccurrenceInfo, PathAppearanceInfo, PathPoseInfo,
+    AppearanceInfo, AssemblyInfo, BodyContainerInfo, BodyInfo, BodyUseInfo, CanvasInfo,
+    CanvasUseInfo, ComponentInfo, DesignInfo, InstanceInfo, OccurrenceInfo, PathAppearanceInfo,
+    PathPoseInfo,
 };
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -58,6 +59,7 @@ design_item!(
     PathAppearanceInfo,
     appearance_paths
 );
+design_item!(PyCanvasInfo, "CanvasInfo", CanvasInfo, canvases);
 
 /// RGBA as a tuple of four floats.
 type Rgba = (f32, f32, f32, f32);
@@ -95,6 +97,71 @@ impl PyComponentInfo {
     #[getter]
     fn body_ids(&self) -> Vec<u64> {
         self.item().body_ids.clone()
+    }
+    #[getter]
+    fn canvas_ids(&self) -> Vec<u64> {
+        self.item().canvas_ids.clone()
+    }
+}
+
+/// A point or direction as a tuple of three floats.
+type Triple = (f64, f64, f64);
+
+fn triple(value: [f64; 3]) -> Triple {
+    (value[0], value[1], value[2])
+}
+
+#[pymethods]
+impl PyCanvasInfo {
+    #[getter]
+    fn id(&self) -> u64 {
+        self.item().id
+    }
+    #[getter]
+    fn name(&self) -> &str {
+        &self.item().name
+    }
+    #[getter]
+    fn component_id(&self) -> Option<u64> {
+        self.item().component_id
+    }
+    #[getter]
+    fn image(&self) -> Option<&str> {
+        self.item().image.as_deref()
+    }
+    #[getter]
+    fn image_member(&self) -> Option<&str> {
+        self.item().image_member.as_deref()
+    }
+    #[getter]
+    fn opacity(&self) -> f32 {
+        self.item().opacity
+    }
+    #[getter]
+    fn origin(&self) -> Triple {
+        triple(self.item().origin)
+    }
+    #[getter]
+    fn u_axis(&self) -> Triple {
+        triple(self.item().u_axis)
+    }
+    #[getter]
+    fn v_axis(&self) -> Triple {
+        triple(self.item().v_axis)
+    }
+    /// Lower left, lower right, upper left and upper right corner as
+    /// multiples of the two axes.
+    #[getter]
+    fn corners(&self) -> Vec<(f64, f64)> {
+        self.item()
+            .corners
+            .iter()
+            .map(|corner| (corner[0], corner[1]))
+            .collect()
+    }
+    #[getter]
+    fn body_id(&self) -> Option<u64> {
+        self.item().body_id
     }
 }
 
@@ -387,6 +454,15 @@ impl PyDesignInfo {
     fn appearance_paths(&self) -> Vec<PyPathAppearanceInfo> {
         PyPathAppearanceInfo::all(&self.inner)
     }
+    /// Images placed on a plane of a component.
+    #[getter]
+    fn canvases(&self) -> Vec<PyCanvasInfo> {
+        PyCanvasInfo::all(&self.inner)
+    }
+    #[getter]
+    fn undecoded_canvases(&self) -> u64 {
+        self.inner.undecoded_canvases
+    }
     /// What was read of the appearances: library members and counts.
     #[getter]
     fn appearances<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
@@ -540,6 +616,38 @@ impl PyBodyUseInfo {
     }
 }
 
+#[pyclass(name = "CanvasUseInfo", module = "buildf3d", frozen)]
+pub struct PyCanvasUseInfo {
+    owner: Arc<AssemblyInfo>,
+    index: usize,
+}
+
+impl PyCanvasUseInfo {
+    fn item(&self) -> &CanvasUseInfo {
+        &self.owner.canvas_uses[self.index]
+    }
+}
+
+#[pymethods]
+impl PyCanvasUseInfo {
+    #[getter]
+    fn instance(&self) -> u32 {
+        self.item().instance
+    }
+    #[getter]
+    fn document_id(&self) -> &str {
+        &self.item().document_id
+    }
+    #[getter]
+    fn canvas_id(&self) -> u64 {
+        self.item().canvas_id
+    }
+    #[getter]
+    fn visible(&self) -> bool {
+        self.item().visible
+    }
+}
+
 #[pyclass(name = "AssemblyInfo", module = "buildf3d", frozen)]
 pub struct PyAssemblyInfo {
     pub(crate) inner: Arc<AssemblyInfo>,
@@ -593,6 +701,15 @@ impl PyAssemblyInfo {
     fn body_uses(&self) -> Vec<PyBodyUseInfo> {
         (0..self.inner.body_uses.len())
             .map(|index| PyBodyUseInfo {
+                owner: self.inner.clone(),
+                index,
+            })
+            .collect()
+    }
+    #[getter]
+    fn canvas_uses(&self) -> Vec<PyCanvasUseInfo> {
+        (0..self.inner.canvas_uses.len())
+            .map(|index| PyCanvasUseInfo {
                 owner: self.inner.clone(),
                 index,
             })

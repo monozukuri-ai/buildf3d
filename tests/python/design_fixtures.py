@@ -22,6 +22,9 @@ CONTEXT = "F9CB8717-EB86-47F2-AAA7-39E142C57A09"
 ACT_NODE = "96E1B59A-1989-4493-AA92-67E6072135F6"
 ASSET_MANAGER = "2C54F6D6-5C2B-4C4A-89A2-2AB486EF152D"
 PATH_APPEARANCE = "10506394-5BEB-4090-9B33-CF4AC5EBF26D"
+CANVAS = "B2BEE56B-6815-497F-B154-5FD9183808A2"
+CANVAS_IMAGE = "830A2A2B-0AA9-4D6A-ACA1-F7A2B2A06573"
+CANVAS_LIST = "8EF00D65-F18D-4179-A644-FE0CA39943D6"
 # Libraries that the uses name: appearances, and materials with their appearances.
 APPEARANCE_LIBRARY = "BA5EE55E-9982-449B-9D66-9F036540E140"
 MATERIAL_LIBRARY = "C1EEA57C-3F56-45FC-B8CB-A9EC46A9994C"
@@ -44,6 +47,9 @@ VERSIONS = {
     PATH_POSE: 0,
     OPERATION_TABLE: 4,
     PATH_APPEARANCE: 2,
+    CANVAS: 12,
+    CANVAS_IMAGE: 0,
+    CANVAS_LIST: 5,
 }
 
 IDENTITY = [
@@ -531,6 +537,105 @@ def painted_document(stream=None, *, materials=None, **options):
     return design_document(
         stream, extra=[*blobs(), (LIBRARY_MEMBER, materials)], **options
     )
+
+
+# Entity IDs of the pictured sample.
+ROOT_CANVASES, PART_CANVASES, TIMELINE = 100, 101, 102
+C_TOP, C_BOTTOM, C_LOOSE, C_BROKEN = 110, 111, 112, 113
+I_TOP, I_BOTTOM, I_EMPTY = 120, 121, 122
+IMAGES = {I_TOP: "Image.top.png", I_BOTTOM: "Image.bottom.png"}
+# Lower left, lower right, upper left, upper right.
+UNIT_CORNERS = ((-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5))
+V11_FIELDS = bytes([0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
+
+
+def base_header(entity):
+    """The nested base-class header inside a record."""
+    return text("271") + u64(entity) + text("")
+
+
+def canvas_list(entity, items, owner, *, second=None):
+    out = b"\x00\x00" + ref(TIMELINE) + u32(0) + refs(items)
+    out += b"\x01\x01" + struct.pack("<f", 1.0) + base_header(entity) + u32(0) + refs(items)
+    if second is not None:
+        out += u32(len(second)) + b"".join(ref(t) + u32(1) for t in second)
+    return out + ref(owner)
+
+
+def canvas_image(name):
+    return b"\x00\x00" + text(name, True) if name else b"\x00" * 6
+
+
+def canvas(
+    entity,
+    name,
+    image,
+    holder,
+    *,
+    origin=(0.0, 0.0, 0.0),
+    u_axis=(1.0, 0.0, 0.0),
+    v_axis=(0.0, 1.0, 0.0),
+    corners=UNIT_CORNERS,
+    opacity=1.0,
+    on_body=None,
+    version=12,
+    fields=V11_FIELDS,
+    unused=NULL,
+):
+    out = u32(0) + (b"\x00\x01" if version == 8 else b"\x01\x00\x01")
+    out += struct.pack("<4d", *corners[0], *corners[1])
+    if version == 11:
+        out += fields
+    out += (NULL if on_body is None else ref(on_body)) + struct.pack("<f", opacity) + b"\x00"
+    out += struct.pack("<9d", *origin, *u_axis, *v_axis)
+    out += ref(TIMELINE) + ref(holder) + unused + ref(image) + b"\x00"
+    out += struct.pack("<4d", *corners[2], *corners[3]) + text(name, True)
+    return out + base_header(entity) + u32(0) + ref(holder)
+
+
+def pictured(*, version=12, **options):
+    """The sample with two canvases on the part: one sized by its axes, one by its corners."""
+    s = sample()
+    s.versions[CANVAS] = version
+    s.add(OTHER_TYPE, TIMELINE, b"timeline")
+    s.add(CANVAS_LIST, ROOT_CANVASES, canvas_list(ROOT_CANVASES, [], ROOT))
+    listed = canvas_list(PART_CANVASES, [C_TOP, C_BOTTOM], PART, second=[C_BOTTOM])
+    s.add(CANVAS_LIST, PART_CANVASES, listed)
+    for entity, name in [(I_TOP, IMAGES[I_TOP]), (I_BOTTOM, IMAGES[I_BOTTOM]), (I_EMPTY, "")]:
+        s.add(CANVAS_IMAGE, entity, canvas_image(name))
+    top = canvas(
+        C_TOP,
+        "Board Top",
+        I_TOP,
+        PART_CANVASES,
+        origin=(1.5, 1.0, 0.16),
+        u_axis=(3.0, 0.0, 0.0),
+        v_axis=(0.0, 2.0, 0.0),
+        version=version,
+        **options,
+    )
+    s.add(CANVAS, C_TOP, top)
+    bottom = canvas(
+        C_BOTTOM,
+        "Board Bottom",
+        I_BOTTOM,
+        PART_CANVASES,
+        origin=(1.5, 1.0, -0.001),
+        u_axis=(-1.0, 0.0, 0.0),
+        corners=((-1.5, -1.0), (1.5, -1.0), (-1.5, 1.0), (1.5, 1.0)),
+        opacity=0.5,
+        on_body=B_PART,
+        version=version,
+        **options,
+    )
+    s.add(CANVAS, C_BOTTOM, bottom)
+    return s
+
+
+def pictures(names=None):
+    names = IMAGES.values() if names is None else names
+    return [(f"Root[Active]/Images.BlobParts/{name}", PNG) for name in names]
 
 
 def act_stream():

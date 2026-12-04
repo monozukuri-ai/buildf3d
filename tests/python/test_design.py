@@ -747,3 +747,114 @@ def test_appearances_that_are_not_read_leave_the_status():
     # A record that names another appearance is not used.
     renamed = {d.OCC_PAINT: grey}
     assert color(d.library(renamed)) == (None, 1)
+
+
+def pictured_document(stream=None, *, images=None, **options):
+    stream = d.pictured() if stream is None else stream
+    extra = d.blobs() + d.pictures(images)
+    return d.design_document(stream, extra=extra, **options)
+
+
+def test_canvases_are_images_on_a_plane_of_a_component():
+    design = fusion.read(pictured_document()).read_design()
+    assert design.status == "complete" and design.issues == []
+    assert design.undecoded_canvases == 0
+    top, bottom = design.canvases
+    assert (top.id, top.name, top.component_id) == (d.C_TOP, "Board Top", d.PART)
+    member = "Root[Active]/Images.BlobParts/Image.top.png"
+    assert (top.image, top.image_member) == ("Image.top.png", member)
+    assert (top.opacity, top.body_id) == (1.0, None)
+    assert top.origin == (1.5, 1.0, 0.16)
+    # Unit corners: the axes carry the size.
+    assert (top.u_axis, top.v_axis) == ((3.0, 0.0, 0.0), (0.0, 2.0, 0.0))
+    assert top.corners == list(d.UNIT_CORNERS)
+    # Unit axes: the corners carry it. This one is mirrored and names a body.
+    assert (bottom.id, bottom.name) == (d.C_BOTTOM, "Board Bottom")
+    assert (bottom.opacity, bottom.body_id) == (0.5, d.B_PART)
+    assert (bottom.u_axis, bottom.v_axis) == ((-1.0, 0.0, 0.0), (0.0, 1.0, 0.0))
+    assert bottom.corners == [(-1.5, -1.0), (1.5, -1.0), (-1.5, 1.0), (1.5, 1.0)]
+    canvases = {c.id: c.canvas_ids for c in design.components}
+    assert canvases == {d.ROOT: [], d.PART: [d.C_TOP, d.C_BOTTOM], d.LEAF: []}
+    exported = design.to_dict()
+    assert exported["canvases"][1]["corners"][0] == [-1.5, -1.0]
+    assert exported["canvases"][0]["image_member"] == member
+    assert exported["undecoded_canvases"] == 0
+    part = next(c for c in exported["components"] if c["id"] == d.PART)
+    assert part["canvas_ids"] == [d.C_TOP, d.C_BOTTOM]
+    plain = fusion.read(d.design_document()).read_design()
+    assert plain.canvases == [] and plain.undecoded_canvases == 0
+
+
+@pytest.mark.parametrize("version", [8, 9, 11, 12])
+def test_canvas_layout_of_every_checked_type_version(version):
+    document = pictured_document(d.pictured(version=version))
+    design = fusion.read(document).read_design()
+    assert design.status == "complete" and design.issues == []
+    assert [c.name for c in design.canvases] == ["Board Top", "Board Bottom"]
+    assert [c.origin[2] for c in design.canvases] == [0.16, -0.001]
+    assert design.undecoded_canvases == 0
+
+
+def test_canvases_that_are_not_read_are_counted_and_leave_the_status():
+    def read(change):
+        stream = d.pictured()
+        change(stream)
+        return fusion.read(pictured_document(stream)).read_design()
+
+    def broken(**options):
+        payload = d.canvas(d.C_BROKEN, "Broken", d.I_TOP, d.PART_CANVASES, **options)
+        return lambda stream: stream.add(d.CANVAS, d.C_BROKEN, payload)
+
+    for change in [
+        broken(opacity=2.0),
+        broken(unused=d.ref(d.I_TOP)),
+        broken(u_axis=(0.0, 2.0, 0.0)),  # parallel to the other axis
+        broken(corners=((0.5, -0.5), (-0.5, -0.5), (0.5, 0.5), (-0.5, 0.5))),
+        broken(corners=((-0.5, -0.5), (0.5, -0.4), (-0.5, 0.5), (0.5, 0.5))),
+        broken(origin=(float("nan"), 0.0, 0.0)),
+        broken(on_body=d.B_PART, version=11, fields=bytes(12)),
+        lambda s: s.add(d.CANVAS, d.C_BROKEN, d.canvas(d.C_BROKEN, "", d.I_TOP, d.PART)),
+        lambda s: s.add(d.CANVAS, d.C_BROKEN, d.canvas(d.C_BROKEN, "", d.TIMELINE, d.PART_CANVASES)),
+        lambda s: s.add(d.CANVAS, d.C_BROKEN, b"\x00" * 40),
+    ]:
+        design = read(change)
+        assert design.status == "complete" and design.issues == []
+        assert design.undecoded_canvases == 1
+        assert [c.id for c in design.canvases] == [d.C_TOP, d.C_BOTTOM]
+
+    # A list in another layout: its canvases are read, and placed nowhere.
+    design = read(lambda s: s.add(d.CANVAS_LIST, d.PART_CANVASES, b"\x00\x00" + d.ref(d.TIMELINE)))
+    assert design.undecoded_canvases == 1
+    assert [c.component_id for c in design.canvases] == [None, None]
+    assert all(c.canvas_ids == [] for c in design.components)
+
+    # A canvas that no list names is not part of the model.
+    loose = d.canvas(d.C_LOOSE, "Loose", d.I_EMPTY, d.PART_CANVASES)
+    design = read(lambda s: s.add(d.CANVAS, d.C_LOOSE, loose))
+    found = next(c for c in design.canvases if c.id == d.C_LOOSE)
+    assert (found.component_id, found.image, found.image_member) == (None, None, None)
+    part = next(c for c in design.components if c.id == d.PART)
+    assert part.canvas_ids == [d.C_TOP, d.C_BOTTOM] and design.undecoded_canvases == 0
+
+    # An image that the package does not hold keeps its stored name.
+    document = pictured_document(images=["Image.top.png"])
+    design = fusion.read(document).read_design()
+    assert [c.image for c in design.canvases] == ["Image.top.png", "Image.bottom.png"]
+    assert [c.image_member is None for c in design.canvases] == [False, True]
+
+
+def test_assembly_places_the_canvases_of_every_instance():
+    assembly = fusion.read(pictured_document()).read_assembly()
+    assert assembly.status == "complete"
+    names = [i.name for i in assembly.instances]
+    uses = [(names[u.instance], u.canvas_id, u.visible) for u in assembly.canvas_uses]
+    assert uses == [
+        ("Part:1", d.C_TOP, True),
+        ("Part:1", d.C_BOTTOM, True),
+        ("Part:2", d.C_TOP, False),
+        ("Part:2", d.C_BOTTOM, False),
+    ]
+    assert {u.document_id for u in assembly.canvas_uses} == {assembly.root_document_id}
+    exported = assembly.to_dict()["canvas_uses"]
+    assert [(u["canvas_id"], u["visible"]) for u in exported] == [(u[1], u[2]) for u in uses]
+    assert fusion.read(d.design_document()).read_assembly().canvas_uses == []

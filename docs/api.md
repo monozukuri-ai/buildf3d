@@ -65,7 +65,7 @@ Lengths are centimeters. A transform is a list of 16 numbers, a row-major 4×4 m
 
 | `DesignInfo` attribute | Content |
 |---|---|
-| `components` | `ComponentInfo` with the name, the child `occurrence_ids`, the `container_ids` the component owns, and `body_ids`, the bodies of the current model. |
+| `components` | `ComponentInfo` with the name, the child `occurrence_ids`, the `container_ids` the component owns, `body_ids`, the bodies of the current model, and `canvas_ids`, its canvases. |
 | `occurrences` | `OccurrenceInfo` with the placed `component_id`, the stored `transform` relative to the parent component, and `parent_component_id`. `is_listed` is false for a record that its parent no longer lists. Such an occurrence is not part of the model. |
 | `body_containers` | `BodyContainerInfo` with the bodies a container holds, the ASM blob it names, and its `layer`. |
 | `bodies` | `BodyInfo` with the name, `state`, stored `visible` flag, the blob reference `blob_member` and `blob_key`, and the material and appearance described under [Appearances](#appearances). |
@@ -73,6 +73,7 @@ Lengths are centimeters. A transform is a list of 16 numbers, a row-major 4×4 m
 | `poses` | `PathPoseInfo` with a `transform` relative to the document root for one occurrence `path`. `source` is `path_pose` or `operation_table`. |
 | `appearance_paths` | `PathAppearanceInfo` with the appearance applied to the occurrence at the end of `path`. An empty path is the root component. |
 | `appearances` | A dictionary of what was read: the `libraries` members, `library_appearances`, `library_colors`, `undecoded_paths`, and `bodies_without_color`. |
+| `canvases` | `CanvasInfo` with an image that the design places on a plane of a component, described under [Canvases](#canvases). `undecoded_canvases` counts the canvas records in another layout. |
 | `root_component_id`, `root_occurrence_id` | The root of the model, or `None` when the reader cannot establish it. |
 
 A linked occurrence has `is_linked` set. Its component belongs to another document. `link_role` equals `ReferenceInfo.neutron_role` of the package reference to that document, and `linked_asset_id` is the Design asset GUID of that document when the record stores it.
@@ -89,7 +90,7 @@ A component record references its body containers in two groups. `layer` is `bas
 
 `visible` is the flag stored with the body, or `None` for a body without one. Treat `None` as visible. `blob_member` is the archive member of the ASM blob, an SMBH file for a `history` container and an SMB file for a `snapshot` container. Read it with `read_member()`. `blob_key` selects the body inside the blob. In the checked files it is the entity number of the ASM body, or the position of the body when the blob does not number its entities. buildf3d does not decode the blob.
 
-`read_assembly()` walks the occurrence lists from the root component. `instances` lists each placed component with its parent first. `body_uses` lists the current bodies of every instance. For an F3Z, a linked occurrence continues in the root component of the linked document, and `document_id` names the document that defines each component and body. Read a blob of an F3Z document through `open_document(document_id)`.
+`read_assembly()` walks the occurrence lists from the root component. `instances` lists each placed component with its parent first. `body_uses` lists the current bodies of every instance. `canvas_uses` lists the [canvases](#canvases) of every instance. For an F3Z, a linked occurrence continues in the root component of the linked document, and `document_id` names the document that defines each component and body. Read a blob of an F3Z document through `open_document(document_id)`.
 
 The `placement` of an instance names the rule that gave its `transform`. The first match applies.
 
@@ -125,6 +126,26 @@ A colour is a tuple of four numbers, display sRGB with alpha, each from 0 to 1. 
 An appearance is supplementary. A library or a path appearance record in another layout is counted in `appearances` and does not change `status`. A colour that the library does not give is `None`. Transparency and textures are not read.
 
 A record that matches no checked layout is left out. The result is then `partial`, an issue with code `design.record_form` names the record kind and the first such record, and `unknown_regions` holds spans for the first records of each kind. A type version that was not checked against saved files is decoded and reported as `design.type_version`. A design without a root component is `unsupported`. An assembly holds at most 500,000 instances, 2,000,000 body uses, and 256 nested levels. Larger inputs raise `ResourceLimitError`.
+
+### Canvases
+
+A canvas is an image that a design places on a plane of a component: a reference picture, or the artwork on the two sides of a board. It is not geometry.
+
+| `CanvasInfo` attribute | Content |
+|---|---|
+| `id`, `name` | The record ID and the name of the canvas. |
+| `component_id` | The component that lists the canvas, or `None` when no component lists it. |
+| `image`, `image_member` | The file name that the image record stores, and the archive member of that file under `Images.BlobParts`. `image_member` is `None` when the document holds no such file. Read the member with `read_member()`. |
+| `origin`, `u_axis`, `v_axis` | A point and two vectors in the frame of the component, in centimeters. |
+| `corners` | Four `(s, t)` pairs: the lower left, lower right, upper left, and upper right corner of the image. A corner lies at `origin + s × u_axis + t × v_axis`. |
+| `opacity` | The opacity of the image, from 0 to 1. |
+| `body_id` | The body that the canvas is attached to, or `None`. |
+
+The image fills the rectangle of the corners, with its left edge at the lower `s` and its bottom edge at the lower `t`. It reads unmirrored from the side that `u_axis × v_axis` points to. A design stores either unit corners with axes of the size of the image, or unit axes with corners in centimeters.
+
+`read_assembly()` lists the canvases of every instance in `canvas_uses`. A `CanvasUseInfo` holds the `instance`, the `document_id`, the `canvas_id`, and `visible`, which is false for an instance under a hidden path. Whether a canvas itself is hidden is not read.
+
+A canvas is supplementary. A canvas record or a canvas list in another layout is counted in `undecoded_canvases` and does not change `status`.
 
 ## Strict mode and status
 

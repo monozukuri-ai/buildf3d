@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-pub use assembly::{AssemblyDocument, AssemblyInfo, BodyUseInfo, InstanceInfo};
+pub use assembly::{AssemblyDocument, AssemblyInfo, BodyUseInfo, CanvasUseInfo, InstanceInfo};
 use decode::{Kind, RawContainer, RawOccurrence, RawUse, Segment};
 use stream::Record;
 
@@ -43,6 +43,8 @@ pub struct ComponentInfo {
     pub container_ids: Vec<u64>,
     /// Bodies of the current model, in stored order.
     pub body_ids: Vec<u64>,
+    /// Canvases of the component, in stored order.
+    pub canvas_ids: Vec<u64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -159,6 +161,36 @@ pub struct AppearanceSummary {
     pub bodies_without_color: u64,
 }
 
+/// An image placed on a plane of a component (a canvas).
+///
+/// A point of the canvas is `origin + s * u_axis + t * v_axis` in component
+/// coordinates, for `(s, t)` inside the rectangle of `corners`. The image
+/// fills that rectangle: its left edge is at the lower `s`, its bottom edge
+/// at the lower `t`. It reads unmirrored from the side that
+/// `u_axis × v_axis` points to.
+#[derive(Clone, Debug, Serialize)]
+pub struct CanvasInfo {
+    pub id: u64,
+    pub name: String,
+    /// Component whose canvas list names this canvas; `None` for a canvas
+    /// that no list names, which is not part of the model.
+    pub component_id: Option<u64>,
+    /// File name that the image record stores.
+    pub image: Option<String>,
+    /// Package member that holds the image.
+    pub image_member: Option<String>,
+    /// Opacity in 0..=1.
+    pub opacity: f32,
+    pub origin: [f64; 3],
+    pub u_axis: [f64; 3],
+    pub v_axis: [f64; 3],
+    /// Lower left, lower right, upper left and upper right corner as
+    /// multiples of the two axes.
+    pub corners: [[f64; 2]; 4],
+    /// Body that the canvas record names, when it names one.
+    pub body_id: Option<u64>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct PathPoseInfo {
     pub record_id: u64,
@@ -194,6 +226,11 @@ pub struct DesignInfo {
     pub poses: Vec<PathPoseInfo>,
     pub appearance_paths: Vec<PathAppearanceInfo>,
     pub appearances: AppearanceSummary,
+    /// Images placed on a plane of a component. Whether a canvas is shown is
+    /// not decoded.
+    pub canvases: Vec<CanvasInfo>,
+    /// Canvas and canvas list records that were not decoded.
+    pub undecoded_canvases: u64,
     pub geometry: &'static str,
     pub unknown_regions: Vec<RawSpan>,
     pub issues: Vec<Diagnostic>,
@@ -382,6 +419,8 @@ pub(crate) fn inspect(archive: &Archive) -> Result<DesignInfo, Error> {
         poses: Vec::new(),
         appearance_paths: Vec::new(),
         appearances: AppearanceSummary::default(),
+        canvases: Vec::new(),
+        undecoded_canvases: 0,
         geometry: "blob_references",
         unknown_regions: Vec::new(),
         issues: Vec::new(),
@@ -617,6 +656,7 @@ pub(crate) fn inspect(archive: &Archive) -> Result<DesignInfo, Error> {
                 .map_or_else(Vec::new, |list| list.items.clone()),
             container_ids: mine.to_vec(),
             body_ids,
+            canvas_ids: Vec::new(),
         });
     }
     if segment.work.exhausted() {
@@ -844,6 +884,67 @@ pub(crate) fn inspect(archive: &Archive) -> Result<DesignInfo, Error> {
             }),
             Err(_) => info.appearances.undecoded_paths += 1,
         }
+    }
+    // Canvases. A record that is not decoded is counted, like an appearance.
+    let mut canvas_owner: HashMap<u64, u64> = HashMap::new();
+    let mut listed: HashMap<u64, Vec<u64>> = HashMap::new();
+    for record in of(Kind::CanvasList) {
+        match segment.canvas_list(record) {
+            Ok(Some(list)) if component_ids.contains(&list.owner) => {
+                for canvas in &list.items {
+                    if let Entry::Vacant(slot) = canvas_owner.entry(*canvas) {
+                        slot.insert(list.owner);
+                        listed.entry(list.owner).or_default().push(*canvas);
+                    }
+                }
+            }
+            Ok(None) => {}
+            Ok(Some(_)) | Err(_) => info.undecoded_canvases += 1,
+        }
+    }
+    let mut decoded_canvases = HashSet::new();
+    for record in of(Kind::Canvas) {
+        let version = record
+            .type_index
+            .map_or(0, |index| meta.types[index as usize].version);
+        let Ok(raw) = segment.canvas(record, version) else {
+            info.undecoded_canvases += 1;
+            continue;
+        };
+        let image = records
+            .by_entity
+            .get(&raw.image)
+            .and_then(|index| segment.canvas_image(&records.list[*index as usize]));
+        let image_member = image.as_deref().and_then(|name| {
+            let exact = format!("{}/Images.BlobParts/{name}", located.folder);
+            (!name.contains(['/', '\\']) && member_names.contains(exact.as_str())).then_some(exact)
+        });
+        decoded_canvases.insert(record.entity);
+        info.canvases.push(CanvasInfo {
+            id: record.entity,
+            name: raw.name,
+            component_id: canvas_owner.get(&record.entity).copied(),
+            image,
+            image_member,
+            opacity: raw.opacity,
+            origin: raw.origin,
+            u_axis: raw.u_axis,
+            v_axis: raw.v_axis,
+            corners: raw.corners,
+            body_id: raw.body.filter(|body| segment.kind(*body) == Kind::Body),
+        });
+    }
+    for component in &mut info.components {
+        if let Some(canvases) = listed.get(&component.id) {
+            component.canvas_ids = canvases
+                .iter()
+                .copied()
+                .filter(|canvas| decoded_canvases.contains(canvas))
+                .collect();
+        }
+    }
+    if segment.work.exhausted() {
+        return Err(overworked());
     }
     let mut posed: HashSet<(&'static str, Vec<u64>)> = HashSet::new();
     let (mut repeated, mut off_cursor) = (0, 0);

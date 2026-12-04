@@ -7,6 +7,8 @@ from ._native import AssetInfo as AssetInfo
 from ._native import BodyContainerInfo as BodyContainerInfo
 from ._native import BodyInfo as BodyInfo
 from ._native import BodyUseInfo as BodyUseInfo
+from ._native import CanvasInfo as CanvasInfo
+from ._native import CanvasUseInfo as CanvasUseInfo
 from ._native import ComponentInfo as ComponentInfo
 from ._native import DesignInfo as DesignInfo
 from ._native import (

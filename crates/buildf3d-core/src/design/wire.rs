@@ -59,6 +59,20 @@ pub(crate) fn u64_at(b: &[u8], p: usize) -> Option<u64> {
     Some(u64::from_le_bytes(bytes.try_into().ok()?))
 }
 
+/// `N` finite doubles in a row.
+pub(crate) fn doubles_at<const N: usize>(b: &[u8], p: usize) -> Option<[f64; N]> {
+    let mut out = [0.0; N];
+    for (index, value) in out.iter_mut().enumerate() {
+        let at = p.checked_add(index.checked_mul(8)?)?;
+        let bytes = b.get(at..at.checked_add(8)?)?;
+        *value = f64::from_le_bytes(bytes.try_into().ok()?);
+        if !value.is_finite() {
+            return None;
+        }
+    }
+    Some(out)
+}
+
 /// Counted UTF-16LE string of at most `limit` code units: text and next offset.
 pub(crate) fn utf16_at(b: &[u8], p: usize, limit: u32) -> Option<(String, usize)> {
     let count = u32_at(b, p)?;

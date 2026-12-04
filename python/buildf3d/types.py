@@ -275,6 +275,7 @@ class ComponentJSON(TypedDict):
     occurrence_ids: list[int]
     container_ids: list[int]
     body_ids: list[int]
+    canvas_ids: list[int]
 
 
 class OccurrenceJSON(TypedDict):
@@ -348,6 +349,20 @@ class PathAppearanceJSON(TypedDict):
     appearance: AppearanceJSON
 
 
+class CanvasJSON(TypedDict):
+    id: int
+    name: str
+    component_id: int | None
+    image: str | None
+    image_member: str | None
+    opacity: float
+    origin: list[float]
+    u_axis: list[float]
+    v_axis: list[float]
+    corners: list[list[float]]
+    body_id: int | None
+
+
 class AppearanceSummaryJSON(TypedDict):
     libraries: list[str]
     library_appearances: int
@@ -378,6 +393,8 @@ class DesignJSON(TypedDict):
     poses: list[PathPoseJSON]
     appearance_paths: list[PathAppearanceJSON]
     appearances: AppearanceSummaryJSON
+    canvases: list[CanvasJSON]
+    undecoded_canvases: int
     geometry: Literal["blob_references"]
     unknown_regions: list[RawSpanJSON]
     issues: list[DiagnosticJSON]
@@ -411,6 +428,13 @@ class BodyUseJSON(TypedDict):
     color: list[float] | None
 
 
+class CanvasUseJSON(TypedDict):
+    instance: int
+    document_id: str
+    canvas_id: int
+    visible: bool
+
+
 class AssemblyJSON(TypedDict):
     schema_version: Literal[1]
     scope: Literal["design_assembly"]
@@ -421,4 +445,5 @@ class AssemblyJSON(TypedDict):
     documents: list[AssemblyDocumentJSON]
     instances: list[InstanceJSON]
     body_uses: list[BodyUseJSON]
+    canvas_uses: list[CanvasUseJSON]
     issues: list[DiagnosticJSON]

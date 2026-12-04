@@ -45,17 +45,33 @@
 //!                  ref → scene node, LP-UTF16 name, appearance use …
 //! path appearance  component path, u8, appearance use, u32, f32,
 //!                  path closing
+//! canvas list      00 00, ref, u32 0, reference list (canvases), …,
+//!                  nested base-class header, u32 0, owned lists (canvases)
+//! canvas image     00 00, LP-UTF16 file name in Images.BlobParts
+//! canvas           u32 0, flags (2 bytes in version 8, 3 from version 9),
+//!                  4 × f64 lower corners, [12 bytes in version 11],
+//!                  ref → body | null, f32 opacity, 00, 3 × f64 origin,
+//!                  3 × f64 u axis, 3 × f64 v axis, ref → timeline object,
+//!                  ref → canvas list, null, ref → canvas image, 00,
+//!                  4 × f64 upper corners, LP-UTF16 name
 //! ```
 //!
 //! The RGBA of an appearance use is display sRGB in 0..=1. It is meaningful
 //! when the stored byte is 1; otherwise the record leaves the colour to the
 //! material library of the document.
+//!
+//! A canvas is an image on a plane of its component. A point of it is
+//! `origin + s·u + t·v` in component coordinates, with `(s, t)` inside the
+//! rectangle of the four corners. Saved documents use either unit corners
+//! (±0.5) with axes that carry the size, or unit axes with corners in
+//! centimetres. The flag bytes are not interpreted.
 
 use std::collections::HashMap;
 
 use super::stream::{Meta, Record, Records};
 use super::wire::{
-    RefKind, Reference, Work, f32_at, find, i32_at, placement, reference, u32_at, u64_at, utf16_at,
+    RefKind, Reference, Work, doubles_at, f32_at, find, i32_at, placement, reference, u32_at,
+    u64_at, utf16_at,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -76,13 +92,16 @@ pub(crate) enum Kind {
     ActNode,
     AssetManager,
     PathAppearance,
+    Canvas,
+    CanvasImage,
+    CanvasList,
     Other,
 }
 
 /// Type GUIDs as the type table stores them, the name used in diagnostics, and
 /// the type versions whose layout was checked against saved documents. A
 /// record of another version is still decoded, and reported.
-const KINDS: [(Kind, &str, &str, &[u32]); 16] = [
+const KINDS: [(Kind, &str, &str, &[u32]); 19] = [
     (
         Kind::Component,
         "E03784ED-5E19-4E14-B9F2-3B07017018CD",
@@ -180,6 +199,24 @@ const KINDS: [(Kind, &str, &str, &[u32]); 16] = [
         "path appearance",
         &[2],
     ),
+    (
+        Kind::Canvas,
+        "B2BEE56B-6815-497F-B154-5FD9183808A2",
+        "canvas",
+        &[8, 9, 11, 12],
+    ),
+    (
+        Kind::CanvasImage,
+        "830A2A2B-0AA9-4D6A-ACA1-F7A2B2A06573",
+        "canvas image",
+        &[0],
+    ),
+    (
+        Kind::CanvasList,
+        "8EF00D65-F18D-4179-A644-FE0CA39943D6",
+        "canvas list",
+        &[5],
+    ),
 ];
 
 impl Kind {
@@ -271,6 +308,21 @@ pub(crate) struct RawBody {
 pub(crate) struct RawPathAppearance {
     pub chain: Vec<u64>,
     pub appearance: RawUse,
+}
+
+/// An image on a plane of a component.
+pub(crate) struct RawCanvas {
+    pub name: String,
+    pub opacity: f32,
+    pub origin: [f64; 3],
+    pub u_axis: [f64; 3],
+    pub v_axis: [f64; 3],
+    /// Lower left, lower right, upper left and upper right corner as
+    /// multiples of the two axes.
+    pub corners: [[f64; 2]; 4],
+    pub image: u64,
+    /// Body that the record names.
+    pub body: Option<u64>,
 }
 
 pub(crate) struct RawPose {
@@ -894,6 +946,132 @@ impl<'a> Segment<'a> {
         let closing = self.closing(b, q + 8).ok_or("closing references")?;
         let chain = self.chain_ids(&closing, Some(&elements), ordinals)?;
         Ok(RawPathAppearance { chain, appearance })
+    }
+
+    /// Canvases of a component, and the component. `None` for an empty list.
+    pub fn canvas_list(&self, record: &Record) -> Result<Option<RawList>, &'static str> {
+        let b = &self.bulk[..record.end];
+        let p = record.body;
+        if b.get(p..p + 2) != Some(&[0, 0]) {
+            return Err("record head");
+        }
+        let first = reference(b, p + 2).ok_or("head reference")?;
+        if u32_at(b, first.end) != Some(0) {
+            return Err("record head");
+        }
+        let count = u32_at(b, first.end + 4).ok_or("canvas list")?;
+        let (items, end) = self
+            .local_run(b, first.end + 8, count, false)
+            .ok_or("canvas list")?;
+        if items.is_empty() {
+            return Ok(None);
+        }
+        // The list is repeated after the nested base-class header, where the
+        // owning component closes it.
+        const SEARCH: usize = 256;
+        for at in end..b.len().min(end + SEARCH) {
+            if !self.work.spend(1) {
+                break;
+            }
+            if u32_at(b, at) == Some(count)
+                && let Some((again, owner)) = self.owned_lists(b, at)
+                && again == items
+            {
+                return Ok(Some(RawList { items, owner }));
+            }
+        }
+        Err("owning component")
+    }
+
+    /// File name of the image of a canvas; `None` for a record without one.
+    pub fn canvas_image(&self, record: &Record) -> Option<String> {
+        let b = &self.bulk[..record.end];
+        let p = record.body;
+        if b.get(p..p + 2) != Some(&[0, 0]) {
+            return None;
+        }
+        let (name, _) = utf16_at(b, p + 2, 260)?;
+        (!name.is_empty()).then_some(name)
+    }
+
+    pub fn canvas(&self, record: &Record, version: u32) -> Result<RawCanvas, &'static str> {
+        let b = &self.bulk[..record.end];
+        if u32_at(b, record.body) != Some(0) {
+            return Err("record head");
+        }
+        let mut p = record.body + if version == 8 { 6 } else { 7 };
+        let low: [f64; 4] = doubles_at(b, p).ok_or("lower corners")?;
+        p += 32;
+        if version == 11 {
+            if b.get(p..p + 12) != Some(&[0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]) {
+                return Err("version 11 fields");
+            }
+            p += 12;
+        }
+        let body = reference(b, p).ok_or("body reference")?;
+        let body_id = match body.kind {
+            RefKind::Null => None,
+            RefKind::Local => body.target,
+            _ => return Err("body reference"),
+        };
+        p = body.end;
+        let opacity = f32_at(b, p).ok_or("opacity")?;
+        if !(0.0..=1.0).contains(&opacity) || b.get(p + 4) != Some(&0) {
+            return Err("opacity");
+        }
+        let frame: [f64; 9] = doubles_at(b, p + 5).ok_or("frame")?;
+        let timeline = reference(b, p + 77).ok_or("timeline reference")?;
+        let list = reference(b, timeline.end).ok_or("list reference")?;
+        match (list.kind, list.target) {
+            (RefKind::Local, Some(target)) if self.kind(target) == Kind::CanvasList => {}
+            _ => return Err("list reference"),
+        }
+        let empty = reference(b, list.end).ok_or("unused reference")?;
+        if empty.kind != RefKind::Null {
+            return Err("unused reference");
+        }
+        let image = reference(b, empty.end).ok_or("image reference")?;
+        let image_id = match (image.kind, image.target) {
+            (RefKind::Local, Some(target)) if self.kind(target) == Kind::CanvasImage => target,
+            _ => return Err("image reference"),
+        };
+        if b.get(image.end) != Some(&0) {
+            return Err("upper corners");
+        }
+        let high: [f64; 4] = doubles_at(b, image.end + 1).ok_or("upper corners")?;
+        let (name, _) = utf16_at(b, image.end + 33, 512).ok_or("name")?;
+        let corners = [
+            [low[0], low[1]],
+            [low[2], low[3]],
+            [high[0], high[1]],
+            [high[2], high[3]],
+        ];
+        // An upright rectangle of the frame, with a real extent.
+        let rectangle = corners[0][0] == corners[2][0]
+            && corners[1][0] == corners[3][0]
+            && corners[0][1] == corners[1][1]
+            && corners[2][1] == corners[3][1]
+            && corners[0][0] < corners[1][0]
+            && corners[0][1] < corners[2][1];
+        let (u, v) = (&frame[3..6], &frame[6..9]);
+        let cross = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        if !rectangle || cross.iter().all(|value| *value == 0.0) {
+            return Err("frame");
+        }
+        Ok(RawCanvas {
+            name,
+            opacity,
+            origin: [frame[0], frame[1], frame[2]],
+            u_axis: [frame[3], frame[4], frame[5]],
+            v_axis: [frame[6], frame[7], frame[8]],
+            corners,
+            image: image_id,
+            body: body_id,
+        })
     }
 
     pub fn path_pose(

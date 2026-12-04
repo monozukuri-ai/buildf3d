@@ -40,12 +40,21 @@ def supported(path: Path, data: bytes) -> None:
         assert_type(body.visible, bool | None)
         if body.blob_member is not None:
             assert_type(archive.read_member(body.blob_member), bytes)
+    for canvas in design.canvases:
+        assert_type(canvas.component_id, int | None)
+        assert_type(canvas.origin, tuple[float, float, float])
+        assert_type(canvas.corners, list[tuple[float, float]])
+        if canvas.image_member is not None:
+            assert_type(archive.read_member(canvas.image_member), bytes)
     assembly = archive.read_assembly()
     assert_type(assembly.to_dict(), AssemblyJSON)
     for instance in assembly.instances:
         assert_type(instance.transform, list[float])
         assert_type(instance.placement, Placement)
         assert_type(instance.parent, int | None)
+    for placed in assembly.canvas_uses:
+        assert_type(placed.canvas_id, int)
+        assert_type(placed.visible, bool)
     for document in assembly.documents:
         assert_type(document.design, fusion.DesignInfo)
     package = archive.read_package()
