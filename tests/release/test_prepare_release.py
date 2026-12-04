@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -156,6 +157,28 @@ class StagingTests(unittest.TestCase):
             release.prepare_pypi(self.bundle)
         self.assertEqual(self.registry.call_count, release.VERIFY_ATTEMPTS)
         self.assertEqual(self.sleep.call_count, release.VERIFY_ATTEMPTS - 1)
+
+    def test_post_upload_verification_reports_the_wait(self):
+        with self.assertRaises(SystemExit) as failure:
+            release.prepare_pypi(self.bundle)
+        waited = (release.VERIFY_ATTEMPTS - 1) * release.VERIFY_RETRY_SECONDS
+        message = str(failure.exception)
+        self.assertIn(f"after {waited} seconds", message)
+        self.assertIn("one.whl", message)
+        self.assertIn("rerun the failed jobs", message)
+
+    def test_post_upload_verification_outlasts_slow_metadata(self):
+        waited = (release.VERIFY_ATTEMPTS - 1) * release.VERIFY_RETRY_SECONDS
+        self.assertGreaterEqual(waited, 300)
+        workflow = (release.ROOT / ".github/workflows/release.yml").read_text(
+            encoding="utf-8"
+        )
+        job = workflow.split("\n  pypi:\n", 1)[1].split("\n  github-release:\n", 1)[0]
+        (minutes,) = re.findall(
+            r"^    timeout-minutes: (\d+)$", job, flags=re.MULTILINE
+        )
+        # The other steps of the job check out, download, stage and upload.
+        self.assertLessEqual(waited + 120, int(minutes) * 60)
 
     def test_post_upload_verification_waits_for_all_metadata(self):
         self.registry.side_effect = [

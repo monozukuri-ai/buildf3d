@@ -14,8 +14,10 @@ from pathlib import Path
 
 from check_distribution import ROOT, VERSION, require
 
-VERIFY_ATTEMPTS = 12
-VERIFY_RETRY_SECONDS = 5
+# PyPI can list a new release more than a minute after its upload. The whole
+# wait has to fit the timeout of the publishing job in release.yml.
+VERIFY_ATTEMPTS = 31
+VERIFY_RETRY_SECONDS = 10
 
 
 def check_tag(tag):
@@ -60,7 +62,12 @@ def prepare_pypi(bundle, output=None):
         missing = files.keys() - published.keys()
         if output is not None or not missing:
             break
-        require(attempt < attempts, f"Files missing from PyPI: {sorted(missing)}")
+        require(
+            attempt < attempts,
+            f"Files missing from PyPI after {(attempts - 1) * VERIFY_RETRY_SECONDS}"
+            f" seconds: {sorted(missing)}. If the upload succeeded, rerun the failed"
+            " jobs to verify the published files again.",
+        )
         print(
             f"Waiting for PyPI metadata ({attempt}/{attempts}): {sorted(missing)}",
             flush=True,
