@@ -35,6 +35,8 @@ def supported(path: Path, data: bytes) -> None:
     design = archive.read_design(strict=False)
     assert_type(design.to_dict(), DesignJSON)
     assert_type(design.root_component_id, int | None)
+    assert_type(design.up_direction, tuple[float, float, float] | None)
+    assert_type(design.front_direction, tuple[float, float, float] | None)
     for body in design.bodies:
         assert_type(body.state, BodyState)
         assert_type(body.visible, bool | None)

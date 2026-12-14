@@ -463,6 +463,16 @@ impl PyDesignInfo {
     fn undecoded_canvases(&self) -> u64 {
         self.inner.undecoded_canvases
     }
+    /// Direction that points up in the named views of the design.
+    #[getter]
+    fn up_direction(&self) -> Option<Triple> {
+        self.inner.up_direction.map(triple)
+    }
+    /// Direction in which the front view looks.
+    #[getter]
+    fn front_direction(&self) -> Option<Triple> {
+        self.inner.front_direction.map(triple)
+    }
     /// What was read of the appearances: library members and counts.
     #[getter]
     fn appearances<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {

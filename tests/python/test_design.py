@@ -749,6 +749,64 @@ def test_appearances_that_are_not_read_leave_the_status():
     assert color(d.library(renamed)) == (None, 1)
 
 
+def test_the_directions_of_the_named_views_tell_which_way_is_up():
+    design = fusion.read(d.design_document(d.oriented())).read_design()
+    assert design.status == "complete" and design.issues == []
+    assert design.up_direction == (0.0, 0.0, 1.0)
+    assert design.front_direction == (0.0, 1.0, 0.0)
+    exported = design.to_dict()
+    assert exported["up_direction"] == [0.0, 0.0, 1.0]
+    assert exported["front_direction"] == [0.0, 1.0, 0.0]
+    # A design modelled Y up; its owner is named with a type, and a camera
+    # that was turned does not change the answer.
+    turned = d.oriented(d.Y_UP, typed=True, words=(2, 1, 1, 1), camera_up=(0.6, 0.0, 0.8))
+    design = fusion.read(d.design_document(turned)).read_design()
+    assert design.status == "complete" and design.issues == []
+    assert design.up_direction == (0.0, 1.0, 0.0)
+    assert design.front_direction == (0.0, 0.0, -1.0)
+    # The root design of an assembly carries them.
+    assembly = fusion.read(d.design_document(turned)).read_assembly()
+    root = next(doc for doc in assembly.documents if doc.id == assembly.root_document_id)
+    assert root.design.up_direction == (0.0, 1.0, 0.0)
+
+
+def test_directions_that_are_not_read_are_none_and_leave_the_status():
+    plain = fusion.read(d.design_document()).read_design()
+    assert plain.status == "complete"
+    assert plain.up_direction is None and plain.front_direction is None
+    assert plain.to_dict()["up_direction"] is None
+
+    def read(change):
+        stream = d.oriented(d.Y_UP)
+        kind, name, payload, nested = stream.records[d.SETTINGS]
+        stream.records[d.SETTINGS] = (kind, name, change(payload), nested)
+        design = fusion.read(d.design_document(stream)).read_design()
+        assert design.status == "complete" and design.issues == []
+        return design.up_direction, design.front_direction
+
+    assert read(lambda payload: payload) == ((0.0, 1.0, 0.0), (0.0, 0.0, -1.0))
+    # Another head, a word of a camera that is not one, a record cut short.
+    assert read(lambda payload: b"\x01" + payload[1:]) == (None, None)
+    assert read(lambda payload: payload[:17] + b"\x07" + payload[18:]) == (None, None)
+    assert read(lambda payload: payload[:230]) == (None, None)
+    # Directions that are not a unit pair at right angles.
+    skewed = d.oriented(((0.0, 1.0, 0.0), (0.0, 1.0, 0.0)))
+    design = fusion.read(d.design_document(skewed)).read_design()
+    assert design.status == "complete" and design.up_direction is None
+    long = d.oriented(((0.0, 2.0, 0.0), (0.0, 0.0, -1.0)))
+    assert fusion.read(d.design_document(long)).read_design().up_direction is None
+    # Two such records: neither is taken.
+    twice = d.oriented()
+    twice.add(d.VIEW_SETTINGS, d.SETTINGS + 5, d.view_settings(*d.Y_UP))
+    design = fusion.read(d.design_document(twice)).read_design()
+    assert design.status == "complete" and design.up_direction is None
+    # A type version that was not seen is read the same way.
+    newer = d.oriented(d.Y_UP)
+    newer.versions[d.VIEW_SETTINGS] = 40
+    design = fusion.read(d.design_document(newer)).read_design()
+    assert design.status == "complete" and design.up_direction == (0.0, 1.0, 0.0)
+
+
 def pictured_document(stream=None, *, images=None, **options):
     stream = d.pictured() if stream is None else stream
     extra = d.blobs() + d.pictures(images)

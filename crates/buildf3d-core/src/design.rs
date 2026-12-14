@@ -231,6 +231,13 @@ pub struct DesignInfo {
     pub canvases: Vec<CanvasInfo>,
     /// Canvas and canvas list records that were not decoded.
     pub undecoded_canvases: u64,
+    /// Direction that points up in the named views of the design: `[0, 0, 1]`
+    /// for a design modelled Z up, `[0, 1, 0]` for one modelled Y up. `None`
+    /// when it was not read.
+    pub up_direction: Option<[f64; 3]>,
+    /// Direction in which the front view looks, at right angles to
+    /// `up_direction`. `None` when it was not read.
+    pub front_direction: Option<[f64; 3]>,
     pub geometry: &'static str,
     pub unknown_regions: Vec<RawSpan>,
     pub issues: Vec<Diagnostic>,
@@ -421,6 +428,8 @@ pub(crate) fn inspect(archive: &Archive) -> Result<DesignInfo, Error> {
         appearances: AppearanceSummary::default(),
         canvases: Vec::new(),
         undecoded_canvases: 0,
+        up_direction: None,
+        front_direction: None,
         geometry: "blob_references",
         unknown_regions: Vec::new(),
         issues: Vec::new(),
@@ -942,6 +951,13 @@ pub(crate) fn inspect(archive: &Archive) -> Result<DesignInfo, Error> {
                 .filter(|canvas| decoded_canvases.contains(canvas))
                 .collect();
         }
+    }
+    // Directions of the named views, when the one record of them is read.
+    if let [record] = of(Kind::ViewSettings)
+        && let Some(found) = segment.view_orientation(record)
+    {
+        info.up_direction = Some(found.up);
+        info.front_direction = Some(found.front);
     }
     if segment.work.exhausted() {
         return Err(overworked());

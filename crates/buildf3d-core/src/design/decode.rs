@@ -95,13 +95,14 @@ pub(crate) enum Kind {
     Canvas,
     CanvasImage,
     CanvasList,
+    ViewSettings,
     Other,
 }
 
 /// Type GUIDs as the type table stores them, the name used in diagnostics, and
 /// the type versions whose layout was checked against saved documents. A
 /// record of another version is still decoded, and reported.
-const KINDS: [(Kind, &str, &str, &[u32]); 19] = [
+const KINDS: [(Kind, &str, &str, &[u32]); 20] = [
     (
         Kind::Component,
         "E03784ED-5E19-4E14-B9F2-3B07017018CD",
@@ -217,6 +218,14 @@ const KINDS: [(Kind, &str, &str, &[u32]); 19] = [
         "canvas list",
         &[5],
     ),
+    // Read for the directions of the named views only. They are checked by
+    // their values, so the type version is not.
+    (
+        Kind::ViewSettings,
+        "23FD63FB-4EBE-4C85-A42B-5D9809AA3499",
+        "view settings",
+        &[],
+    ),
 ];
 
 impl Kind {
@@ -323,6 +332,12 @@ pub(crate) struct RawCanvas {
     pub image: u64,
     /// Body that the record names.
     pub body: Option<u64>,
+}
+
+/// Directions of the named views of a design.
+pub(crate) struct RawOrientation {
+    pub up: [f64; 3],
+    pub front: [f64; 3],
 }
 
 pub(crate) struct RawPose {
@@ -981,6 +996,41 @@ impl<'a> Segment<'a> {
             }
         }
         Err("owning component")
+    }
+
+    /// Up direction and viewing direction of the front view; `None` for a
+    /// record in another layout.
+    ///
+    /// ```text
+    /// 00 * 6, same-segment reference,
+    /// camera, camera, front (3 f64), up (3 f64)
+    /// camera: u32 (1 | 2), ..., u32 (1 | 2), target (3 f64), up (3 f64)
+    /// ```
+    pub fn view_orientation(&self, record: &Record) -> Option<RawOrientation> {
+        let b = &self.bulk[..record.end];
+        let p = record.body;
+        if b.get(p..p + 6)? != [0; 6] {
+            return None;
+        }
+        let owner = reference(b, p + 6)?;
+        if owner.kind != RefKind::Local {
+            return None;
+        }
+        // The words of the two saved cameras fix the offsets of the directions.
+        let q = owner.end;
+        for word in [q, q + 49, q + 101, q + 145] {
+            if !matches!(u32_at(b, word)?, 1 | 2) {
+                return None;
+            }
+        }
+        let front: [f64; 3] = doubles_at(b, q + 197)?;
+        let up: [f64; 3] = doubles_at(b, q + 221)?;
+        let dot = |a: &[f64; 3], c: &[f64; 3]| a[0] * c[0] + a[1] * c[1] + a[2] * c[2];
+        const SLACK: f64 = 1e-9;
+        ((dot(&up, &up) - 1.0).abs() <= SLACK
+            && (dot(&front, &front) - 1.0).abs() <= SLACK
+            && dot(&up, &front).abs() <= SLACK)
+            .then_some(RawOrientation { up, front })
     }
 
     /// File name of the image of a canvas; `None` for a record without one.

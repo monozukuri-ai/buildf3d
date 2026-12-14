@@ -74,6 +74,7 @@ Lengths are centimeters. A transform is a list of 16 numbers, a row-major 4×4 m
 | `appearance_paths` | `PathAppearanceInfo` with the appearance applied to the occurrence at the end of `path`. An empty path is the root component. |
 | `appearances` | A dictionary of what was read: the `libraries` members, `library_appearances`, `library_colors`, `undecoded_paths`, and `bodies_without_color`. |
 | `canvases` | `CanvasInfo` with an image that the design places on a plane of a component, described under [Canvases](#canvases). `undecoded_canvases` counts the canvas records in another layout. |
+| `up_direction`, `front_direction` | The direction that points up in the named views of the design, and the direction in which its front view looks, each as `(x, y, z)`. A design modelled Z up has `(0, 0, 1)` and `(0, 1, 0)`; one modelled Y up has `(0, 1, 0)` and `(0, 0, -1)`. Both are `None` when the record that holds them is absent or in another layout, which does not change `status`. |
 | `root_component_id`, `root_occurrence_id` | The root of the model, or `None` when the reader cannot establish it. |
 
 A linked occurrence has `is_linked` set. Its component belongs to another document. `link_role` equals `ReferenceInfo.neutron_role` of the package reference to that document, and `linked_asset_id` is the Design asset GUID of that document when the record stores it.

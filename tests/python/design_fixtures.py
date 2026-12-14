@@ -25,6 +25,8 @@ PATH_APPEARANCE = "10506394-5BEB-4090-9B33-CF4AC5EBF26D"
 CANVAS = "B2BEE56B-6815-497F-B154-5FD9183808A2"
 CANVAS_IMAGE = "830A2A2B-0AA9-4D6A-ACA1-F7A2B2A06573"
 CANVAS_LIST = "8EF00D65-F18D-4179-A644-FE0CA39943D6"
+# Stored with these lower-case letters.
+VIEW_SETTINGS = "23FD63FB-4EBE-4c85-A42B-5D9809AA3499"
 # Libraries that the uses name: appearances, and materials with their appearances.
 APPEARANCE_LIBRARY = "BA5EE55E-9982-449B-9D66-9F036540E140"
 MATERIAL_LIBRARY = "C1EEA57C-3F56-45FC-B8CB-A9EC46A9994C"
@@ -630,6 +632,38 @@ def pictured(*, version=12, **options):
         **options,
     )
     s.add(CANVAS, C_BOTTOM, bottom)
+    return s
+
+
+# Entity IDs of the oriented sample.
+SETTINGS, SETTINGS_OWNER = 130, 131
+SETTINGS_OWNER_TYPE = "21086CE0-C398-4b1b-9CD6-86F092429833"
+Z_UP, Y_UP = ((0.0, 0.0, 1.0), (0.0, 1.0, 0.0)), ((0.0, 1.0, 0.0), (0.0, 0.0, -1.0))
+
+
+def camera(up, *, word=2):
+    """A saved camera from its extents on: the eye, the target and its up direction."""
+    out = struct.pack("<5d", 0.4, 0.4, 6.0, -3.8, 4.8) + u32(word)
+    return out + struct.pack("<6d", 1.2, 0.9, 0.1, *up)
+
+
+def view_settings(up, front, *, typed=False, words=(2, 2, 2, 2), camera_up=None):
+    """The record of the named views: two saved cameras, then where front and up point."""
+    owner = b"\x01" + u64(SETTINGS_OWNER)
+    owner += (text(SETTINGS_OWNER_TYPE) if typed else b"") + b"\x00\x00"
+    shown = up if camera_up is None else camera_up
+    out = b"\x00" * 6 + owner + u32(words[0]) + b"\x00" * 5 + camera(shown, word=words[1])
+    out += u32(words[2]) + camera(shown, word=words[3])
+    return out + struct.pack("<6d", *front, *up) + b"\x00\x01" + struct.pack("<d", 1.8)
+
+
+def oriented(directions=Z_UP, **options):
+    """The sample with the record of its named views."""
+    s = sample()
+    s.versions[VIEW_SETTINGS] = 18
+    s.add(OTHER_TYPE, SETTINGS_OWNER, b"owner")
+    up, front = directions
+    s.add(VIEW_SETTINGS, SETTINGS, view_settings(up, front, **options), name="AssetSettings")
     return s
 
 

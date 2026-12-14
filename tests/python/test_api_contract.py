@@ -24,7 +24,13 @@ import buildf3d as fusion
 import pytest
 from buildf3d import types as schema
 
-from .design_fixtures import blobs, design_document, painted_document, pictures
+from .design_fixtures import (
+    blobs,
+    design_document,
+    oriented,
+    painted_document,
+    pictures,
+)
 from .design_fixtures import pictured as pictured_stream
 from .manifest_fixtures import document, text
 from .package_fixtures import package, values
@@ -79,6 +85,7 @@ def model_instances():
     return [
         pictured.read_design().canvases[0],
         pictured.read_assembly().canvas_uses[0],
+        fusion.read(design_document(oriented())).read_design(),
         design,
         design.components[0],
         design.occurrences[0],

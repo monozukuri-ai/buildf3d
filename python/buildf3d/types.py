@@ -395,6 +395,8 @@ class DesignJSON(TypedDict):
     appearances: AppearanceSummaryJSON
     canvases: list[CanvasJSON]
     undecoded_canvases: int
+    up_direction: list[float] | None
+    front_direction: list[float] | None
     geometry: Literal["blob_references"]
     unknown_regions: list[RawSpanJSON]
     issues: list[DiagnosticJSON]
