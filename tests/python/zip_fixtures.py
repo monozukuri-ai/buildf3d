@@ -100,6 +100,7 @@ def make_zip(entries=None, *, method=0, descriptor=False, compressed_override=No
 
 def patch_entry(data: bytes, name: str, *, method=None, size=None, flags=None):
     data = bytearray(data)
+    raw_name = name.encode()
     for signature, name_offset, method_offset, size_offset, flags_offset in [
         (b"PK\x03\x04", 30, 8, 22, 6),
         (b"PK\x01\x02", 46, 10, 24, 8),
@@ -107,7 +108,7 @@ def patch_entry(data: bytes, name: str, *, method=None, size=None, flags=None):
         start = 0
         while (at := data.find(signature, start)) >= 0:
             start = at + 4
-            if data[at + name_offset : at + name_offset + len(name)] != name.encode():
+            if data[at + name_offset : at + name_offset + len(raw_name)] != raw_name:
                 continue
             for value, offset, fmt in [
                 (method, method_offset, "<H"),

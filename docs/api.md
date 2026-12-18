@@ -38,7 +38,7 @@ See the runnable examples for [document and package JSON](../examples/inspect_fu
 | `archive.read_span(region)` | The original bytes of an unparsed region after checking the source hash, byte range, and region hash. |
 | `archive.verify(*, strict=True, recursive=True)` | ZIP verification, including embedded archives in an F3Z. Pass `recursive=False` to verify only the outer ZIP. |
 
-`readfile()` and `read()` build the ZIP index. The reader parses document, package, and design data on demand. Use `verify()` for CRC checks and `read_package()` for dependency checks. `archive.status`, `archive.issues`, and `archive.to_dict()` describe the index. Read operation-specific diagnostics through `read_document().issues`, `read_package().issues`, `read_design().issues`, `read_assembly().issues`, or `verify().issues`.
+`readfile()` and `read()` build the ZIP index. A member name is read as UTF-8, with or without the language encoding flag of the ZIP format: Fusion writes UTF-8 names without the flag in the documents of an F3Z. A name in another encoding is unsupported. The reader parses document, package, and design data on demand. Use `verify()` for CRC checks and `read_package()` for dependency checks. `archive.status`, `archive.issues`, and `archive.to_dict()` describe the index. Read operation-specific diagnostics through `read_document().issues`, `read_package().issues`, `read_design().issues`, `read_assembly().issues`, or `verify().issues`.
 
 An F3D document uses its Fusion GUID as its ID. An F3Z `PackageDocument.id` is a member path scoped to `package_sha256`. The Fusion GUID is available as `document_guid`. A numeric graph ID is scoped to its `graph_index`. `PackageInfo.root_document_id` is `None` when the root is unresolved. Document and reference counts describe dependencies between designs.
 
@@ -102,7 +102,7 @@ The `placement` of an instance names the rule that gave its `transform`. The fir
 | `occurrence` | The parent transform times the stored occurrence transform. |
 | `root` | The root component, at the identity. |
 
-A path record is relative to the root of the document that stores it, and its path can continue into linked documents. The reader checks each document on the way from the root, outermost first. `visible` is false for an instance under a hidden path. For a body use it is also false when the body is flagged hidden. Hidden instances and bodies stay in the lists.
+A path record is relative to the root of the document that stores it, and its path can continue into linked documents. The reader checks each document on the way from the root, outermost first. In the newer stream form a path names its occurrences by ordinals, and each document numbers its own occurrences: an ordinal below a linked occurrence is read in the table of the linked document. `hidden_paths` and `poses` of a design list the paths that stay in their document. `read_assembly()` also applies the paths that continue into a linked document. When the linked document does not number such an ordinal, the path is left out, the result is `partial`, and an issue with code `assembly.linked_path` counts those paths. `visible` is false for an instance under a hidden path. For a body use it is also false when the body is flagged hidden. Hidden instances and bodies stay in the lists.
 
 ### Appearances
 

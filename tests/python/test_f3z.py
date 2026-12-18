@@ -10,7 +10,7 @@ import buildf3d as fusion
 import pytest
 
 from .manifest_fixtures import DOC, PNG, document
-from .package_fixtures import package, values
+from .package_fixtures import encoded, package, values
 from .zip_fixtures import make_zip, patch_entry
 
 
@@ -198,6 +198,19 @@ def test_json_size_limit_precedes_decompression():
     with pytest.raises(fusion.ResourceLimitError) as exc:
         fusion.read(raw, strict=False).read_package()
     assert exc.value.code == "limit.json_bytes"
+
+
+def test_embedded_document_with_utf8_names_without_the_flag():
+    # Fusion clears the language encoding flag in the documents of an F3Z and
+    # writes UTF-8 names there.
+    data = values()
+    name = "製造/設定.dat"
+    sidecar = ("RedirectionsStream.dat", encoded(data[2]["part.f3d"]))
+    child = patch_entry(document(extra=[sidecar, (name, b"setup")]), name, flags=0)
+    archive = fusion.read(package(data, overrides={"part.f3d": child}))
+    assert archive.read_package(strict=True).status == "complete"
+    assert archive.open_document("part.f3d").read_member(name) == b"setup"
+    assert archive.verify().status == "complete"
 
 
 def test_child_metadata_unsupported_and_missing_sidecar_are_distinct():

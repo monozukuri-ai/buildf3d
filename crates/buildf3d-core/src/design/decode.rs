@@ -66,7 +66,7 @@
 //! (±0.5) with axes that carry the size, or unit axes with corners in
 //! centimetres. The flag bytes are not interpreted.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::stream::{Meta, Record, Records};
 use super::wire::{
@@ -340,13 +340,33 @@ pub(crate) struct RawOrientation {
     pub front: [f64; 3],
 }
 
+/// Occurrence ordinals of the newer stream form.
+#[derive(Default)]
+pub(crate) struct Ordinals {
+    /// Ordinal to occurrence of this document.
+    pub table: HashMap<u32, u64>,
+    /// Occurrences of this document that place a linked document.
+    pub linked: HashSet<u64>,
+}
+
+/// Occurrence chain of a path record.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Chain {
+    /// Occurrences of the document that stores the record.
+    pub ids: Vec<u64>,
+    /// Ordinals that continue the path below a linked occurrence. Each one
+    /// belongs to the ordinal table of the document its path has reached, so
+    /// the record's own document cannot resolve them.
+    pub linked: Vec<u32>,
+}
+
 pub(crate) struct RawPose {
-    pub chain: Vec<u64>,
+    pub chain: Chain,
     pub matrix: [f64; 16],
 }
 
 pub(crate) struct RawTable {
-    pub chain: Vec<u64>,
+    pub chain: Chain,
     /// Placement of the row the cursor selects; `None` for a cursor outside the rows.
     pub current: Option<[f64; 16]>,
 }
@@ -890,33 +910,50 @@ impl<'a> Segment<'a> {
             .then_some(Closing { chain, ordinals })
     }
 
-    /// Occurrence IDs of a chain: the stored references, or ordinals resolved
-    /// through the ACT table and checked against the component path.
+    /// Occurrence chain of a path record: the stored references, or ordinals
+    /// resolved through the ACT table and checked against the component path.
+    ///
+    /// An ordinal belongs to the document that its path has reached. Below an
+    /// occurrence that places a linked document, the ordinals are those of
+    /// the linked document and stay unresolved in `Chain::linked`.
     fn chain_ids(
         &self,
         closing: &Closing<'_>,
         elements: Option<&[Reference<'_>]>,
-        ordinals: &HashMap<u32, u64>,
-    ) -> Result<Vec<u64>, &'static str> {
+        ordinals: &Ordinals,
+    ) -> Result<Chain, &'static str> {
         let Some(numbers) = closing
             .ordinals
             .as_ref()
             .filter(|_| closing.chain.is_empty())
         else {
-            return Ok(closing
-                .chain
-                .iter()
-                .filter_map(|link| link.target)
-                .collect());
+            return Ok(Chain {
+                ids: closing
+                    .chain
+                    .iter()
+                    .filter_map(|link| link.target)
+                    .collect(),
+                linked: Vec::new(),
+            });
         };
-        let ids = numbers
-            .iter()
-            .map(|number| ordinals.get(number).copied())
-            .collect::<Option<Vec<_>>>()
-            .ok_or("occurrence ordinal without an ACT entry")?;
+        let mut ids = Vec::with_capacity(numbers.len());
+        let mut linked = Vec::new();
+        for (at, number) in numbers.iter().enumerate() {
+            let id = *ordinals
+                .table
+                .get(number)
+                .ok_or("occurrence ordinal without an ACT entry")?;
+            ids.push(id);
+            if ordinals.linked.contains(&id) {
+                linked = numbers[at + 1..].to_vec();
+                break;
+            }
+        }
         if let Some(elements) = elements {
+            // The elements of a linked document carry IDs of that document.
             let path: Vec<u64> = elements
                 .iter()
+                .filter(|element| linked.is_empty() || element.kind == RefKind::Local)
                 .filter_map(|element| element.target)
                 .filter(|target| self.kind(*target) == Kind::Occurrence)
                 .collect();
@@ -924,27 +961,23 @@ impl<'a> Segment<'a> {
                 return Err("occurrence ordinals disagree with the component path");
             }
         }
-        Ok(ids)
+        Ok(Chain { ids, linked })
     }
 
     /// Occurrence chain that the record hides.
-    pub fn hidden_path(
-        &self,
-        record: &Record,
-        ordinals: &HashMap<u32, u64>,
-    ) -> Result<Vec<u64>, &'static str> {
+    pub fn hidden_path(&self, record: &Record, ordinals: &Ordinals) -> Result<Chain, &'static str> {
         let b = &self.bulk[..record.end];
         let (elements, p) = self.path(b, record.body).ok_or("component path")?;
         let value = *b.get(p).ok_or("value")?;
         let closing = self.closing(b, p + 1).ok_or("closing references")?;
-        let ids = self.chain_ids(&closing, Some(&elements), ordinals)?;
+        let chain = self.chain_ids(&closing, Some(&elements), ordinals)?;
         if value != 0 {
             return Err("value other than hidden");
         }
-        if ids.is_empty() {
+        if chain.ids.is_empty() {
             return Err("empty occurrence chain");
         }
-        Ok(ids)
+        Ok(chain)
     }
 
     /// Appearance applied along an occurrence chain. The chain is empty for an
@@ -952,7 +985,7 @@ impl<'a> Segment<'a> {
     pub fn path_appearance(
         &self,
         record: &Record,
-        ordinals: &HashMap<u32, u64>,
+        ordinals: &Ordinals,
     ) -> Result<RawPathAppearance, &'static str> {
         let b = &self.bulk[..record.end];
         let (elements, p) = self.path(b, record.body).ok_or("component path")?;
@@ -960,7 +993,13 @@ impl<'a> Segment<'a> {
         // A zero word and a float follow the use.
         let closing = self.closing(b, q + 8).ok_or("closing references")?;
         let chain = self.chain_ids(&closing, Some(&elements), ordinals)?;
-        Ok(RawPathAppearance { chain, appearance })
+        if !chain.linked.is_empty() {
+            return Err("path into a linked document");
+        }
+        Ok(RawPathAppearance {
+            chain: chain.ids,
+            appearance,
+        })
     }
 
     /// Canvases of a component, and the component. `None` for an empty list.
@@ -1124,17 +1163,13 @@ impl<'a> Segment<'a> {
         })
     }
 
-    pub fn path_pose(
-        &self,
-        record: &Record,
-        ordinals: &HashMap<u32, u64>,
-    ) -> Result<RawPose, &'static str> {
+    pub fn path_pose(&self, record: &Record, ordinals: &Ordinals) -> Result<RawPose, &'static str> {
         let b = &self.bulk[..record.end];
         let (elements, p) = self.path(b, record.body).ok_or("component path")?;
         let (matrix, _, q) = placement(b, p).ok_or("placement")?;
         let closing = self.closing(b, q).ok_or("closing references")?;
         let chain = self.chain_ids(&closing, Some(&elements), ordinals)?;
-        if chain.is_empty() {
+        if chain.ids.is_empty() {
             return Err("empty occurrence chain");
         }
         Ok(RawPose { chain, matrix })
@@ -1145,7 +1180,7 @@ impl<'a> Segment<'a> {
         &self,
         record: &Record,
         version: u32,
-        ordinals: &HashMap<u32, u64>,
+        ordinals: &Ordinals,
     ) -> Result<Option<RawTable>, &'static str> {
         let b = &self.bulk[..record.end];
         let mut p = record.body + if version == 0 { 2 } else { 6 };
@@ -1225,7 +1260,7 @@ impl<'a> Segment<'a> {
             ordinals: numbers,
         };
         let chain = self.chain_ids(&closing, None, ordinals)?;
-        if chain.is_empty() || rows == 0 {
+        if chain.ids.is_empty() || rows == 0 {
             return Ok(None);
         }
         Ok(Some(RawTable { chain, current }))

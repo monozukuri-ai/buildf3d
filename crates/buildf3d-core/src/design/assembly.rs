@@ -28,7 +28,7 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use super::wire::{IDENTITY, multiply};
-use super::{AppearanceInfo, BodyInfo, ComponentInfo, DesignInfo, OccurrenceInfo};
+use super::{AppearanceInfo, BodyInfo, ComponentInfo, DesignInfo, LinkedPath, OccurrenceInfo};
 use crate::{Archive, ArchiveKind, Diagnostic, Error, ErrorKind, Status};
 
 const MAX_INSTANCES: usize = 500_000;
@@ -347,6 +347,63 @@ pub(crate) fn inspect(archive: &Archive) -> Result<AssemblyInfo, Error> {
         .as_deref()
         .and_then(|id| by_id.get(id).copied())
         .and_then(|at| Some((at, indexes[at].design.root_component_id?)));
+    // Document that a linked occurrence places.
+    let link_target = |index: &Index<'_>, occurrence: &OccurrenceInfo| -> Option<usize> {
+        let by_role = || {
+            let role = occurrence.link_role.as_ref()?;
+            let target = links.get(&(index.id.to_string(), role.clone()))?;
+            by_id.get(target.as_deref()?).copied()
+        };
+        occurrence
+            .linked_asset_id
+            .as_ref()
+            .and_then(|asset| by_asset.get(asset).copied().flatten())
+            .or_else(by_role)
+    };
+    // Paths that continue into linked documents through ordinals: each
+    // ordinal is read in the table of the document that its path has reached.
+    let resolve = |from: usize, linked: &LinkedPath| -> Option<Vec<u64>> {
+        let mut document = from;
+        let mut path = linked.path.clone();
+        for ordinal in &linked.ordinals {
+            let (above, _) = indexes[document].occurrences.get(path.last()?)?;
+            if above.is_linked {
+                document = link_target(&indexes[document], above)?;
+            }
+            path.push(*indexes[document].design.ordinals.get(ordinal)?);
+        }
+        Some(path)
+    };
+    let mut linked_hidden: Vec<HashSet<Vec<u64>>> = Vec::new();
+    let mut linked_poses: Vec<[HashMap<Vec<u64>, &[f64; 16]>; 2]> = Vec::new();
+    // Paths that stay unresolved, by document. They are reported for the
+    // documents that the assembly places, like the issues of a design.
+    let mut unresolved: Vec<u64> = Vec::new();
+    for (at, index) in indexes.iter().enumerate() {
+        let mut hidden = HashSet::new();
+        let mut poses = [HashMap::new(), HashMap::new()];
+        let mut missed = 0;
+        for path in &index.design.linked_hidden {
+            match resolve(at, path) {
+                Some(path) => {
+                    hidden.insert(path);
+                }
+                None => missed += 1,
+            }
+        }
+        for (path, pose) in &index.design.linked_poses {
+            match resolve(at, path) {
+                Some(path) => {
+                    let slot = usize::from(pose.source != "path_pose");
+                    poses[slot].insert(path, &pose.transform);
+                }
+                None => missed += 1,
+            }
+        }
+        unresolved.push(missed);
+        linked_hidden.push(hidden);
+        linked_poses.push(poses);
+    }
 
     let mut instances: Vec<InstanceInfo> = Vec::new();
     let mut instance_documents: Vec<usize> = Vec::new();
@@ -469,13 +526,15 @@ pub(crate) fn inspect(archive: &Archive) -> Result<AssemblyInfo, Error> {
                 indexes[frame.document]
                     .hidden
                     .contains(frame.chain.as_slice())
+                    || linked_hidden[frame.document].contains(&frame.chain)
             });
             let mut world = multiply(&visit.world, &occurrence.transform);
             let mut placement = "occurrence";
             'placed: for (source, label) in [(0, "path_pose"), (1, "operation_table")] {
                 for frame in &frames {
-                    if let Some(pose) =
-                        indexes[frame.document].poses[source].get(frame.chain.as_slice())
+                    if let Some(pose) = indexes[frame.document].poses[source]
+                        .get(frame.chain.as_slice())
+                        .or_else(|| linked_poses[frame.document][source].get(&frame.chain))
                     {
                         world = multiply(&frame.world, pose);
                         placement = label;
@@ -484,17 +543,7 @@ pub(crate) fn inspect(archive: &Archive) -> Result<AssemblyInfo, Error> {
                 }
             }
             let (document, component_id) = if occurrence.is_linked {
-                let by_role = || {
-                    let role = occurrence.link_role.as_ref()?;
-                    let target = links.get(&(index.id.to_string(), role.clone()))?;
-                    by_id.get(target.as_deref()?).copied()
-                };
-                let target = occurrence
-                    .linked_asset_id
-                    .as_ref()
-                    .and_then(|asset| by_asset.get(asset).copied().flatten())
-                    .or_else(by_role);
-                let Some(target) = target else {
+                let Some(target) = link_target(index, occurrence) else {
                     tally.add(
                         "unsupported",
                         "assembly.link_unresolved",
@@ -608,6 +657,19 @@ pub(crate) fn inspect(archive: &Archive) -> Result<AssemblyInfo, Error> {
         .diagnostic;
         diagnostic.severity = "unsupported";
         issues.push(diagnostic);
+    }
+    for (index, missed) in indexes.iter().zip(&unresolved) {
+        if !index.used.get() {
+            continue;
+        }
+        for _ in 0..*missed {
+            tally.add(
+                "unsupported",
+                "assembly.linked_path",
+                "a path into a linked document names an occurrence that the archive does not resolve",
+                || format!("{}!path", index.id),
+            );
+        }
     }
     issues.extend(tally.diagnostics());
     for diagnostic in &mut issues {

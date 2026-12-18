@@ -241,6 +241,24 @@ pub struct DesignInfo {
     pub geometry: &'static str,
     pub unknown_regions: Vec<RawSpan>,
     pub issues: Vec<Diagnostic>,
+    /// Ordinal to occurrence, in the newer stream form. The assembly uses it
+    /// for the paths that documents above this one continue into it.
+    #[serde(skip)]
+    pub(crate) ordinals: HashMap<u32, u64>,
+    /// Hidden paths and poses that continue into a linked document through
+    /// ordinals of that document. Only the assembly can resolve them.
+    #[serde(skip)]
+    pub(crate) linked_hidden: Vec<LinkedPath>,
+    #[serde(skip)]
+    pub(crate) linked_poses: Vec<(LinkedPath, PathPoseInfo)>,
+}
+
+/// A path that leaves its document: occurrences down to the one that places
+/// a linked document, then one ordinal for each occurrence below it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct LinkedPath {
+    pub path: Vec<u64>,
+    pub ordinals: Vec<u32>,
 }
 
 impl DesignInfo {
@@ -433,6 +451,9 @@ pub(crate) fn inspect(archive: &Archive) -> Result<DesignInfo, Error> {
         geometry: "blob_references",
         unknown_regions: Vec::new(),
         issues: Vec::new(),
+        ordinals: HashMap::new(),
+        linked_hidden: Vec::new(),
+        linked_poses: Vec::new(),
     };
     let located = match locate(&document) {
         Ok(located) => located,
@@ -844,7 +865,14 @@ pub(crate) fn inspect(archive: &Archive) -> Result<DesignInfo, Error> {
     }
 
     // Occurrence ordinals of the newer stream form.
-    let mut ordinals = HashMap::new();
+    let mut ordinals = decode::Ordinals {
+        table: HashMap::new(),
+        linked: occurrences
+            .iter()
+            .filter(|(_, _, raw)| raw.linked)
+            .map(|(id, _, _)| *id)
+            .collect(),
+    };
     if meta.cookie
         && let Some((act_meta, act_bulk)) = &located.act
     {
@@ -856,7 +884,7 @@ pub(crate) fn inspect(archive: &Archive) -> Result<DesignInfo, Error> {
         });
         match parsed {
             Ok((act, act_records)) => {
-                ordinals = decode::act_ordinals(
+                ordinals.table = decode::act_ordinals(
                     &act,
                     &act_records,
                     &act_bulk_bytes,
@@ -870,13 +898,25 @@ pub(crate) fn inspect(archive: &Archive) -> Result<DesignInfo, Error> {
         }
     }
 
+    info.ordinals.clone_from(&ordinals.table);
+
     // Path records: hidden paths, path poses and operation tables.
+    let leaves = |chain: decode::Chain| LinkedPath {
+        path: chain.ids,
+        ordinals: chain.linked,
+    };
     let mut hidden: BTreeSet<Vec<u64>> = BTreeSet::new();
     for record in of(Kind::HiddenPath) {
         match segment.hidden_path(record, &ordinals) {
-            Ok(path) => {
-                if hidden.insert(path.clone()) {
-                    info.hidden_paths.push(path);
+            Ok(chain) if !chain.linked.is_empty() => {
+                let path = leaves(chain);
+                if !info.linked_hidden.contains(&path) {
+                    info.linked_hidden.push(path);
+                }
+            }
+            Ok(chain) => {
+                if hidden.insert(chain.ids.clone()) {
+                    info.hidden_paths.push(chain.ids);
                 }
             }
             Err(reason) => notes.undecoded(Kind::HiddenPath, record, reason),
@@ -962,20 +1002,30 @@ pub(crate) fn inspect(archive: &Archive) -> Result<DesignInfo, Error> {
     if segment.work.exhausted() {
         return Err(overworked());
     }
-    let mut posed: HashSet<(&'static str, Vec<u64>)> = HashSet::new();
+    let mut posed: HashSet<(&'static str, decode::Chain)> = HashSet::new();
     let (mut repeated, mut off_cursor) = (0, 0);
+    // A pose whose path continues into a linked document is kept for the
+    // assembly; `path` then ends at the occurrence that places the document.
+    let pose = |info: &mut DesignInfo, pose: PathPoseInfo, chain: decode::Chain| {
+        if chain.linked.is_empty() {
+            info.poses.push(pose);
+        } else {
+            info.linked_poses.push((leaves(chain), pose));
+        }
+    };
     for record in of(Kind::PathPose) {
         match segment.path_pose(record, &ordinals) {
-            Ok(pose) => {
-                if !posed.insert(("path_pose", pose.chain.clone())) {
+            Ok(found) => {
+                if !posed.insert(("path_pose", found.chain.clone())) {
                     repeated += 1;
                 }
-                info.poses.push(PathPoseInfo {
+                let placed = PathPoseInfo {
                     record_id: record.entity,
                     source: "path_pose",
-                    path: pose.chain,
-                    transform: pose.matrix,
-                });
+                    path: found.chain.ids.clone(),
+                    transform: found.matrix,
+                };
+                pose(&mut info, placed, found.chain);
             }
             Err(reason) => notes.undecoded(Kind::PathPose, record, reason),
         }
@@ -990,12 +1040,13 @@ pub(crate) fn inspect(archive: &Archive) -> Result<DesignInfo, Error> {
                     if !posed.insert(("operation_table", table.chain.clone())) {
                         repeated += 1;
                     }
-                    info.poses.push(PathPoseInfo {
+                    let placed = PathPoseInfo {
                         record_id: record.entity,
                         source: "operation_table",
-                        path: table.chain,
+                        path: table.chain.ids.clone(),
                         transform,
-                    });
+                    };
+                    pose(&mut info, placed, table.chain);
                 }
                 None => off_cursor += 1,
             },

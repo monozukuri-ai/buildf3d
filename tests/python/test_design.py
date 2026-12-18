@@ -295,6 +295,129 @@ def test_f3z_assembly_expands_linked_documents_in_place(form):
     assert child.read_member(body.blob_member) == b"ASM BREP.part.smbh"
 
 
+def numbered_package(root_records, *, part_nodes=()):
+    """A package of two newer-form documents; the root links the part.
+
+    Each document numbers its own occurrences. The part also gives ordinal 6
+    to its second occurrence and ordinal 4 to the leaf, which the root's own
+    table does not hold.
+    """
+    link = 14
+    root = d.sample(cookie=True)
+    root.add(
+        d.OCCURRENCE_LIST,
+        d.ROOT_LIST,
+        d.occurrence_list([d.OCC_A, d.OCC_B, link], d.ROOT),
+    )
+    target = d.legacy_ref(d.ROOT)
+    placed = d.occurrence(
+        d.ROOT, d.translate(0.0, 0.0, 7.0), "", d.ROOT_LIST, role="role", target=target
+    )
+    root.add(d.OCCURRENCE, link, placed)
+    for entity, kind, payload in root_records:
+        root.add(kind, entity, payload)
+    root_act = d.act_stream()
+    root_act.add(d.ACT_NODE, 6, d.act_node(6, link, 3))
+    part_act = d.act_stream()
+    part_act.add(d.ACT_NODE, 6, d.act_node(6, d.OCC_LEAF, 4))
+    part_act.add(d.ACT_NODE, 7, d.act_node(7, d.OCC_B, 6))
+    for entity, occurrence, ordinal in part_nodes:
+        part_act.add(d.ACT_NODE, entity, d.act_node(entity, occurrence, ordinal))
+    documents = {}
+    for name, stream, act, options in [
+        ("root.f3d", root, root_act, {}),
+        ("part.f3d", d.sample(cookie=True), part_act, {"design_guid": LINKED}),
+    ]:
+        meta, bulk = stream.build()
+        act_meta, act_bulk = act.build()
+        documents[name] = {
+            "meta": meta,
+            "bulk": bulk,
+            "more_segments": [(d.ACT_SEGMENT, "ACT", "FusionACTSegmentType")],
+            "extra": d.blobs()
+            + [
+                ("Root[Active]/ACT1/MetaStream.dat", act_meta),
+                ("Root[Active]/ACT1/BulkStream.dat", act_bulk),
+            ],
+            **options,
+        }
+    return fusion.read(package(documents=documents)), link
+
+
+def linked_path(link, *below):
+    """Component path as saved files store it: the objects of the linked
+    document first, as references into that document, then the occurrence
+    that places the document."""
+    steps = [d.legacy_ref(target) for target in below] + [d.ref(link)]
+    body = b"".join(step + d.u32(0) for step in steps)
+    return b"\x01" + d.u32(len(steps)) + body + b"\x00"
+
+
+def test_ordinals_below_a_linked_occurrence_are_those_of_the_linked_document():
+    link = 14
+    pose = (
+        linked_path(link, d.LEAF, d.OCC_LEAF, d.OCC_A)
+        + d.placement(d.translate(100.0))
+        + d.closing([], ordinals=[3, 1, 4])
+    )
+    table = d.operation_table([], [d.translate(40.0)], 0, d.PART, ordinals=[3, 6])
+    hidden = linked_path(link, d.OCC_A) + b"\x00" + d.closing([], ordinals=[3, 1])
+    archive, link = numbered_package(
+        [(84, d.PATH_POSE, pose), (85, d.OPERATION_TABLE, table)]
+    )
+    root = archive.open_document("root.f3d").read_design()
+    assert root.status == "complete" and root.stream_form == "cookie-1234"
+    # The paths that leave the document are placed by the assembly.
+    assert [p.record_id for p in root.poses] == [d.R_POSE, d.R_TABLE]
+    assembly = archive.read_assembly()
+    assert assembly.status == "complete" and assembly.issues == []
+    linked = [i for i in assembly.instances if i.document_id == "part.f3d"]
+    assert [
+        (i.occurrence_document_id, i.occurrence_id, i.placement, i.transform)
+        for i in linked
+    ] == [
+        ("root.f3d", link, "occurrence", d.translate(0.0, 0.0, 7.0)),
+        # The table of the part itself, relative to the root of the part.
+        ("part.f3d", d.OCC_A, "operation_table", d.translate(5.0, 0.0, 7.0)),
+        # Ordinals 1 and 4 of the part: its first occurrence, then the leaf.
+        ("part.f3d", d.OCC_LEAF, "path_pose", d.translate(100.0)),
+        # Ordinal 6 of the part. The table of the root has no such ordinal.
+        ("part.f3d", d.OCC_B, "operation_table", d.translate(40.0)),
+        ("part.f3d", d.OCC_LEAF, "occurrence", d.translate(40.0, 3.0)),
+    ]
+    assert [i.visible for i in linked] == [True, True, True, False, False]
+
+    archive, _ = numbered_package([(86, d.HIDDEN_PATH, hidden)])
+    assembly = archive.read_assembly()
+    assert assembly.status == "complete"
+    shown = [i.visible for i in assembly.instances if i.document_id == "part.f3d"]
+    assert shown == [True, False, False, False, False]
+
+
+def test_ordinal_that_the_linked_document_does_not_number_is_reported():
+    pose = (
+        linked_path(14, d.OCC_A)
+        + d.placement(d.translate(100.0))
+        + d.closing([], ordinals=[3, 9])
+    )
+    archive, _ = numbered_package([(84, d.PATH_POSE, pose)])
+    assert archive.open_document("root.f3d").read_design().status == "complete"
+    assembly = archive.read_assembly(strict=False)
+    assert assembly.status == "partial"
+    assert [(i.code, i.severity) for i in assembly.issues] == [
+        ("assembly.linked_path", "unsupported")
+    ]
+    # The rest is placed as before: here by the table of the part itself.
+    first = next(
+        i
+        for i in assembly.instances
+        if (i.document_id, i.occurrence_id) == ("part.f3d", d.OCC_A)
+    )
+    assert first.placement == "operation_table"
+    with pytest.raises(fusion.UnsupportedFeatureError):
+        archive.read_assembly()
+
+
 def test_link_without_its_document_is_reported_and_the_rest_is_placed():
     stream, link = linked_root(d.legacy_ref(d.ROOT))
     archive = fusion.read(d.design_document(stream))

@@ -118,10 +118,11 @@ pub(crate) fn parse(data: &[u8], limits: Limits) -> Result<Vec<Entry>, Error> {
         if !names.insert(name.clone()) {
             return Err(bad("zip.duplicate_member", "duplicate ZIP member name", at).member(&name));
         }
+        // A name is UTF-8 with or without the language encoding flag (bit 11).
+        // Fusion clears the flag in the documents it embeds in an F3Z and still
+        // writes UTF-8 names there, for example a folder named after a
+        // manufacturing setup. A name in another encoding is rejected above.
         let flags = u16_at(data, at + 8)?;
-        if flags & 0x800 == 0 && !raw_name.is_ascii() {
-            return Err(unsupported("non-ASCII names require the UTF-8 flag", at).member(&name));
-        }
         let method = u16_at(data, at + 10)?;
         let crc32 = u32_at(data, at + 16)?;
         let compressed = u32_at(data, at + 20)?;

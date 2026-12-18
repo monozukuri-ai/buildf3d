@@ -57,6 +57,30 @@ def test_utf8_member_name_round_trip():
     assert archive.read_member("資料/日本語.bin") == b"data"
 
 
+def test_utf8_member_name_without_the_language_encoding_flag():
+    # Fusion writes such names in the documents embedded in an F3Z.
+    name = "資料/日本語.bin"
+    data, _ = make_zip([("Manifest.dat", b"m"), (name, b"data")])
+    data = patch_entry(data, name, flags=0)
+    for strict in [True, False]:
+        archive = fusion.read(data, strict=strict)
+        assert archive.status == "complete" and not archive.issues
+        assert archive.members[1].name == name
+        assert archive.read_member(name) == b"data"
+        assert archive.verify().status == "complete"
+
+
+def test_member_name_in_another_encoding_is_unsupported():
+    name = "資料/日本語.bin"
+    data, _ = make_zip([("Manifest.dat", b"m"), (name, b"data")])
+    raw = name.encode()
+    other = name.encode("cp932").ljust(len(raw), b"_")
+    assert len(other) == len(raw) and data.count(raw) == 2
+    with pytest.raises(fusion.UnsupportedFeatureError) as exc:
+        fusion.read(data.replace(raw, other), strict=False)
+    assert exc.value.code == "zip.unsupported_layout"
+
+
 def test_crc_failure_has_context_and_invalid_report():
     data, offsets = make_zip()
     changed = bytearray(data)
